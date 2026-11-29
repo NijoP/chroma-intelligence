@@ -479,3 +479,113 @@ pub struct ObserveRoundRequest {
     pub server_seed: Option<String>,
     pub client_seed: Option<String>,
 }
+
+// ==========================================
+// 7. ADVANCED OPTIMIZATION & WALK-FORWARD VALIDATION
+// ==========================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfusionMatrix {
+    pub tp: usize,
+    pub fp: usize,
+    pub tn: usize,
+    pub fn_count: usize,
+    pub precision: f64,
+    pub recall: f64,
+    pub f1_score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WalkForwardFold {
+    pub fold_index: usize,
+    pub test_start_idx: usize,
+    pub test_end_idx: usize,
+    pub round_count: usize,
+    pub accuracy: f64,
+    pub brier_score: f64,
+    pub log_loss: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelAuditResult {
+    pub model_id: String,
+    pub model_name: String,
+    pub description: String,
+    pub status: String, // "INSUFFICIENT_DATA", "RESEARCH_IN_PROGRESS", "EXPERIMENTALLY_PROMISING", "VALIDATED_OUT_OF_SAMPLE", "DEGRADED"
+    pub status_badge_color: String, // "GREEN", "YELLOW", "GREY", "RED", "BLUE"
+    pub sample_size: usize,
+    pub test_sample_size: usize,
+    pub accuracy_red_green: f64,
+    pub ci_accuracy_red_green: (f64, f64),
+    pub baseline_accuracy_rg: f64, // 0.50
+    pub accuracy_violet: f64,
+    pub accuracy_violet_balanced: f64,
+    pub baseline_accuracy_violet: f64, // 0.80 trivial negative baseline
+    pub accuracy_exact_digit: f64,
+    pub top2_accuracy_digit: f64,
+    pub baseline_accuracy_digit: f64, // 0.10
+    pub oos_brier_score: f64,
+    pub baseline_brier_score: f64,
+    pub brier_skill_score: f64,
+    pub oos_log_loss: f64,
+    pub baseline_log_loss: f64,
+    pub confusion_matrix_rg: ConfusionMatrix,
+    pub confusion_matrix_violet: ConfusionMatrix,
+    pub walk_forward_folds: Vec<WalkForwardFold>,
+    pub stability_metric: f64, // standard deviation across folds
+    pub meets_80pct_target_rg: bool,
+    pub meets_80pct_target_digit: bool,
+    pub meets_80pct_target_violet: bool,
+    pub statistical_significance_p: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccuracyTargetFeasibilityReport {
+    pub research_target_pct: f64, // 80.0%
+    pub total_evaluated_rounds: usize,
+    pub walk_forward_rounds: usize,
+    // Task A: Exact Digit
+    pub digit_achieved_accuracy: f64,
+    pub digit_ci: (f64, f64),
+    pub digit_baseline: f64, // 10.0%
+    pub digit_gap_to_target: f64, // 80.0% - 10.1% = 69.9%
+    pub digit_feasibility_verdict: String,
+    pub digit_mathematical_reason: String,
+    // Task B: Red/Green
+    pub rg_achieved_accuracy: f64,
+    pub rg_ci: (f64, f64),
+    pub rg_baseline: f64, // 50.0%
+    pub rg_gap_to_target: f64, // 80.0% - 51.6% = 28.4%
+    pub rg_feasibility_verdict: String,
+    pub rg_mathematical_reason: String,
+    // Task C: Violet Indicator
+    pub violet_achieved_accuracy_trivial: f64, // ~80%
+    pub violet_achieved_accuracy_balanced: f64, // ~50%
+    pub violet_recall_positive: f64, // 0.0% if trivial
+    pub violet_class_imbalance_note: String,
+    pub entropy_bit_rate: f64,
+    pub mutual_information_bits: f64,
+    pub data_leakage_audit_passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NextRoundExplanation {
+    pub target_round_id: String,
+    pub leading_color: String,
+    pub estimated_probability: f64,
+    pub prior_weight_pct: f64,
+    pub empirical_weight_pct: f64,
+    pub markov_conditional_factor: f64,
+    pub streak_context: String,
+    pub primary_evidence_bullets: Vec<String>,
+    pub statistical_warning: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdvancedOptimizationPayload {
+    pub generated_at: i64,
+    pub total_rounds: usize,
+    pub models_ranked: Vec<ModelAuditResult>,
+    pub feasibility_report: AccuracyTargetFeasibilityReport,
+    pub explanation: NextRoundExplanation,
+}

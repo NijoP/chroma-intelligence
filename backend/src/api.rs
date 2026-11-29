@@ -13,7 +13,7 @@ use crate::{
         CreatePaperBetRequest, CreateRoundRequest, EvidenceCapture, FairnessVerificationRequest,
         ObservationStatus, ObserveRoundRequest, PaperBet, Round, UpdateRoundRequest,
     },
-    stats::{compute_next_colour_forecast, compute_stats, evaluate_models},
+    stats::{compute_advanced_optimization, compute_next_colour_forecast, compute_stats, evaluate_models},
 };
 
 use std::sync::Arc;
@@ -548,6 +548,33 @@ pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> 
     );
 
     (StatusCode::OK, Json(forecast)).into_response()
+}
+
+// GET /api/models/advanced
+pub async fn get_advanced_models_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let rounds = match state.db.get_rounds(500, 0, true) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let next_round_id = if let Some(last) = rounds.last() {
+        if let Ok(id_num) = last.round_id.parse::<i64>() {
+            format!("{}", id_num + 1)
+        } else {
+            format!("{}_next", last.round_id)
+        }
+    } else {
+        "2026112900001".to_string()
+    };
+
+    let payload = compute_advanced_optimization(&rounds, &next_round_id);
+    (StatusCode::OK, Json(payload)).into_response()
 }
 
 // GET /api/observation/status

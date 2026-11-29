@@ -16,11 +16,11 @@ use tokio::sync::broadcast;
 use tower_http::cors::{Any, CorsLayer};
 use crate::{
     api::{
-        create_paper_bet_handler, create_round_handler, get_audit_handler, get_evidence_handler,
-        get_game_profiles_handler, get_models_handler, get_next_colour_forecast_handler,
-        get_observation_status_handler, get_paper_bets_handler, get_rounds_handler,
-        get_stats_handler, health_handler, import_csv_handler, import_json_handler,
-        insert_evidence_handler, observe_round_handler, update_round_handler,
+        create_paper_bet_handler, create_round_handler, get_advanced_models_handler, get_audit_handler,
+        get_evidence_handler, get_game_profiles_handler, get_models_handler,
+        get_next_colour_forecast_handler, get_observation_status_handler, get_paper_bets_handler,
+        get_rounds_handler, get_stats_handler, health_handler, import_csv_handler,
+        import_json_handler, insert_evidence_handler, observe_round_handler, update_round_handler,
         verify_fairness_handler, AppState,
     },
     db::Database,
@@ -135,6 +135,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/api/health", get(health_handler))
         .route("/api/forecast/next", get(get_next_colour_forecast_handler))
+        .route("/api/models/advanced", get(get_advanced_models_handler))
         .route("/api/observation/status", get(get_observation_status_handler))
         .route("/api/rounds/observe", post(observe_round_handler))
         .route("/api/rounds", get(get_rounds_handler).post(create_round_handler))

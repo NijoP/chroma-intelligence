@@ -120,6 +120,9 @@ Complete technical and scientific documentation is provided in the [`docs/`](doc
   * [REST & WebSocket API Specification](docs/architecture/API_SPECIFICATION.md)
 * **Intelligence & Mathematics:**
   * [Intelligence Engine Overview](docs/intelligence/ENGINE_OVERVIEW.md)
+  * [80% Accuracy Target Research Audit](docs/intelligence/ACCURACY_80PCT_INVESTIGATION.md)
+  * [Advanced Model Architectures](docs/intelligence/ADVANCED_MODELS.md)
+  * [Feature Engineering & Leakage Protocol](docs/intelligence/FEATURE_ENGINEERING.md)
   * [Mathematical Foundations & Overlapping Probabilities](docs/intelligence/MATHEMATICAL_MODEL.md)
   * [Color Mapping & Payout Rules](docs/intelligence/COLOR_MAPPING.md)
   * [Statistical & Randomness Methods](docs/intelligence/STATISTICAL_METHODS.md)

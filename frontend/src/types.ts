@@ -259,6 +259,103 @@ export interface ObservationStatus {
   active_source: string;
 }
 
+export interface ConfusionMatrix {
+  tp: number;
+  fp: number;
+  tn: number;
+  fn_count: number;
+  precision: number;
+  recall: number;
+  f1_score: number;
+}
+
+export interface WalkForwardFold {
+  fold_index: number;
+  test_start_idx: number;
+  test_end_idx: number;
+  round_count: number;
+  accuracy: number;
+  brier_score: number;
+  log_loss: number;
+}
+
+export interface ModelAuditResult {
+  model_id: string;
+  model_name: string;
+  description: string;
+  status: string;
+  status_badge_color: string;
+  sample_size: number;
+  test_sample_size: number;
+  accuracy_red_green: number;
+  ci_accuracy_red_green: [number, number];
+  baseline_accuracy_rg: number;
+  accuracy_violet: number;
+  accuracy_violet_balanced: number;
+  baseline_accuracy_violet: number;
+  accuracy_exact_digit: number;
+  top2_accuracy_digit: number;
+  baseline_accuracy_digit: number;
+  oos_brier_score: number;
+  baseline_brier_score: number;
+  brier_skill_score: number;
+  oos_log_loss: number;
+  baseline_log_loss: number;
+  confusion_matrix_rg: ConfusionMatrix;
+  confusion_matrix_violet: ConfusionMatrix;
+  walk_forward_folds: WalkForwardFold[];
+  stability_metric: number;
+  meets_80pct_target_rg: boolean;
+  meets_80pct_target_digit: boolean;
+  meets_80pct_target_violet: boolean;
+  statistical_significance_p: number;
+}
+
+export interface AccuracyTargetFeasibilityReport {
+  research_target_pct: number;
+  total_evaluated_rounds: number;
+  walk_forward_rounds: number;
+  digit_achieved_accuracy: number;
+  digit_ci: [number, number];
+  digit_baseline: number;
+  digit_gap_to_target: number;
+  digit_feasibility_verdict: string;
+  digit_mathematical_reason: string;
+  rg_achieved_accuracy: number;
+  rg_ci: [number, number];
+  rg_baseline: number;
+  rg_gap_to_target: number;
+  rg_feasibility_verdict: string;
+  rg_mathematical_reason: string;
+  violet_achieved_accuracy_trivial: number;
+  violet_achieved_accuracy_balanced: number;
+  violet_recall_positive: number;
+  violet_class_imbalance_note: string;
+  entropy_bit_rate: number;
+  mutual_information_bits: number;
+  data_leakage_audit_passed: boolean;
+}
+
+export interface NextRoundExplanation {
+  target_round_id: string;
+  leading_color: string;
+  estimated_probability: number;
+  prior_weight_pct: number;
+  empirical_weight_pct: number;
+  markov_conditional_factor: number;
+  streak_context: string;
+  primary_evidence_bullets: string[];
+  statistical_warning: string;
+}
+
+export interface AdvancedOptimizationPayload {
+  generated_at: number;
+  total_rounds: number;
+  models_ranked: ModelAuditResult[];
+  feasibility_report: AccuracyTargetFeasibilityReport;
+  explanation: NextRoundExplanation;
+}
+
 export type ModuleTab =
   | "overview"
   | "live"

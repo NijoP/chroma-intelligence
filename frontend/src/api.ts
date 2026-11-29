@@ -1,4 +1,5 @@
 import {
+  AdvancedOptimizationPayload,
   AuditEntry,
   EvidenceCapture,
   FairnessVerificationResult,
@@ -163,5 +164,11 @@ export async function observeLiveRound(payload: {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || `Failed to observe round: ${res.statusText}`);
   }
+  return res.json();
+}
+
+export async function fetchAdvancedModels(): Promise<AdvancedOptimizationPayload> {
+  const res = await fetch(`${BASE_URL}/models/advanced`);
+  if (!res.ok) throw new Error(`Failed to fetch advanced model optimizations: ${res.statusText}`);
   return res.json();
 }

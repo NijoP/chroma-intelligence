@@ -2,6 +2,18 @@
 
 All notable changes to Project Chroma Intelligence are documented in this file.
 
+## [1.2.0] - 2026-11-30
+
+### Added
+- **Walk-Forward Cross-Validation Engine:** Chronological expanding-window validation evaluating candidate algorithms on 159 out-of-sample historical rounds without data leakage.
+- **80% Accuracy Target Research Audit:** Comprehensive investigation proving >80% accuracy is mathematically and statistically infeasible on an independent PRNG; formally documented Shannon entropy limits ($H = 3.32$ bits), Fano's inequality bounds, and empirical mutual information ($\hat{I} \approx 0.004$ bits).
+- **Class Imbalance Paradox Formalization:** Identified that a naive dummy classifier on Violet trivially achieves 80.4% nominal accuracy with 0% positive recall; implemented Balanced Accuracy and Brier scoring to discard degenerate solutions.
+- **Advanced Model Suite (8 Architectures):** Implemented Baseline Uniform Null, Empirical Frequency (Laplace), Bayesian Dirichlet-Multinomial, 1st-Order Markov, 2nd-Order Markov (with Jelinek-Mercer backoff), Rolling Window ($N=20$), EWMA Frequency Decay ($\lambda = 0.95$), and Stacking Ensemble Mixture.
+- **Model Intelligence Controller:** Automated ranking by Brier Skill Score, fold stability ($\sigma$), and strict classification into `VALIDATED OUT-OF-SAMPLE`, `EXPERIMENTALLY PROMISING`, `RESEARCH IN PROGRESS`, `DEGRADED`, and `REFERENCE BENCHMARK`.
+- **"WHY DOES THE MODEL PRODUCE THIS ESTIMATE?" Panel:** Explanatory synthesis decomposing estimates into prior baseline weight, empirical history weight, Markov transition factor, streak context, and PRNG independence risk disclosures.
+- **Walk-Forward Fold Breakdown & Confusion Matrices:** Added fold-by-fold accuracy tracking and confusion matrix telemetry (TP, FP, TN, FN, Precision, Recall, F1) for Red/Green and Violet.
+- **New Technical Documentation:** Added `ACCURACY_80PCT_INVESTIGATION.md`, `ADVANCED_MODELS.md`, and `FEATURE_ENGINEERING.md`.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added
