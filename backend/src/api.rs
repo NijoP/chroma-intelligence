@@ -11,9 +11,9 @@ use crate::{
     fairness::verify_fairness,
     models::{
         CreatePaperBetRequest, CreateRoundRequest, EvidenceCapture, FairnessVerificationRequest,
-        PaperBet, Round, UpdateRoundRequest,
+        ObservationStatus, ObserveRoundRequest, PaperBet, Round, UpdateRoundRequest,
     },
-    stats::{compute_stats, evaluate_models},
+    stats::{compute_next_colour_forecast, compute_stats, evaluate_models},
 };
 
 use std::sync::Arc;
@@ -515,4 +515,134 @@ pub async fn health_handler() -> impl IntoResponse {
             "rea_compat": "6.7.0"
         })),
     )
+}
+
+// GET /api/forecast/next
+pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let rounds = match state.db.get_rounds(300, 0, true) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let next_round_id = if let Some(last) = rounds.last() {
+        if let Ok(id_num) = last.round_id.parse::<i64>() {
+            format!("{}", id_num + 1)
+        } else {
+            format!("{}_next", last.round_id)
+        }
+    } else {
+        "2026112900001".to_string()
+    };
+
+    let forecast = compute_next_colour_forecast(
+        &rounds,
+        &next_round_id,
+        25,
+        "BETTING_OPEN",
+    );
+
+    (StatusCode::OK, Json(forecast)).into_response()
+}
+
+// GET /api/observation/status
+pub async fn get_observation_status_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let rounds = state.db.get_rounds(1, 0, false).unwrap_or_default();
+    let total_count = match state.db.get_rounds(1000, 0, false) {
+        Ok(r) => r.len(),
+        Err(_) => 0,
+    };
+
+    let last_round = rounds.first();
+    let now = chrono::Utc::now().timestamp_millis();
+
+    let status = ObservationStatus {
+        connection_state: "OBSERVATION_UNAVAILABLE".to_string(),
+        target_url: "https://indian.1xbet.com/en/slots/game/101345/color-prediction".to_string(),
+        game_id: "101345".to_string(),
+        game_name: "Color Prediction".to_string(),
+        provider: "1xBet In-House / Slot Engine".to_string(),
+        auth_boundary_note: "Direct CDP headless observation halted at session token authentication boundary. Public guest page returns unauthenticated Vue 3 host (__V3_HOST_APP__); game iframe requires session token handshake. Zero real bets and credential abstinence respected per engineering directive.".to_string(),
+        last_observation_ts: last_round.map(|r| r.observation_ts).unwrap_or(now),
+        total_rounds_ingested: total_count,
+        last_round_id: last_round.map(|r| r.round_id.clone()),
+        last_digit: last_round.and_then(|r| r.digit),
+        last_color_display: last_round.map(|r| r.color_display.clone()),
+        pipeline_health: "STANDBY_READY".to_string(),
+        active_source: last_round.map(|r| r.source_id.clone()).unwrap_or_else(|| "live-monitor-ticker".to_string()),
+    };
+
+    (StatusCode::OK, Json(status)).into_response()
+}
+
+// POST /api/rounds/observe
+pub async fn observe_round_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<ObserveRoundRequest>,
+) -> impl IntoResponse {
+    if payload.digit < 0 || payload.digit > 9 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Digit must be within [0, 9]" })),
+        )
+            .into_response();
+    }
+
+    let (primary, secondary, display) = match payload.digit {
+        0 => ("RED".to_string(), Some("VIOLET".to_string()), "RED+VIOLET".to_string()),
+        5 => ("GREEN".to_string(), Some("VIOLET".to_string()), "GREEN+VIOLET".to_string()),
+        1 | 3 | 7 | 9 => ("GREEN".to_string(), None, "GREEN".to_string()),
+        _ => ("RED".to_string(), None, "RED".to_string()),
+    };
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let round = Round {
+        round_id: payload.round_id.clone(),
+        game_profile_id: "DEFAULT_CP_V1".to_string(),
+        digit: Some(payload.digit),
+        primary_color: primary,
+        secondary_color: secondary,
+        color_display: display,
+        observation_ts: now,
+        result_ts: Some(now),
+        source_id: payload.source_id.unwrap_or_else(|| "live-cdp-capture".to_string()),
+        evidence_ref: payload.evidence_ref.unwrap_or_else(|| "live-observation-pipeline".to_string()),
+        verification_status: "verified".to_string(),
+        server_seed_hash: payload.server_seed_hash,
+        server_seed: payload.server_seed,
+        client_seed: payload.client_seed,
+        created_at: now,
+    };
+
+    match state.db.insert_round(&round, "Live Round Ingested via Observation Pipeline", "OBSERVATION_INGEST") {
+        Ok(true) => {
+            // Broadcast over WebSocket
+            let msg = WsMessage {
+                event_type: "ROUND_REVEAL".to_string(),
+                payload: json!({
+                    "round": round,
+                    "phase": "ROUND_SETTLED"
+                }),
+                timestamp: now,
+            };
+            let _ = state.broadcast_tx.send(msg);
+
+            (StatusCode::CREATED, Json(json!({ "success": true, "round": round }))).into_response()
+        }
+        Ok(false) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": format!("Round {} already exists in ledger", payload.round_id) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }

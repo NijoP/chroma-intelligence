@@ -3,6 +3,8 @@ import {
   EvidenceCapture,
   FairnessVerificationResult,
   ModelEvaluation,
+  NextColourForecast,
+  ObservationStatus,
   PaperBet,
   Round,
   StatsSummary,
@@ -128,5 +130,38 @@ export async function importCsvRounds(
     body: JSON.stringify({ csv_text, reason }),
   });
   if (!res.ok) throw new Error(`Failed to import CSV rounds: ${res.statusText}`);
+  return res.json();
+}
+
+export async function fetchNextColourForecast(): Promise<NextColourForecast> {
+  const res = await fetch(`${BASE_URL}/forecast/next`);
+  if (!res.ok) throw new Error(`Failed to fetch forecast: ${res.statusText}`);
+  return res.json();
+}
+
+export async function fetchObservationStatus(): Promise<ObservationStatus> {
+  const res = await fetch(`${BASE_URL}/observation/status`);
+  if (!res.ok) throw new Error(`Failed to fetch observation status: ${res.statusText}`);
+  return res.json();
+}
+
+export async function observeLiveRound(payload: {
+  round_id: string;
+  digit: number;
+  source_id?: string;
+  evidence_ref?: string;
+  server_seed_hash?: string;
+  server_seed?: string;
+  client_seed?: string;
+}): Promise<{ success: boolean; round: Round }> {
+  const res = await fetch(`${BASE_URL}/rounds/observe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Failed to observe round: ${res.statusText}`);
+  }
   return res.json();
 }

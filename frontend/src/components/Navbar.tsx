@@ -11,6 +11,7 @@ import {
   Radio,
   Settings,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import { ModuleTab } from "../types";
 
@@ -30,6 +31,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const navItems: { id: ModuleTab; label: string; icon: React.ReactNode; letter: string }[] = [
     { id: "overview", label: "Overview", icon: <Activity className="w-4 h-4" />, letter: "A" },
     { id: "live", label: "Live Monitor", icon: <Radio className="w-4 h-4" />, letter: "B" },
+    { id: "forecast", label: "Next Colour Intelligence", icon: <Sparkles className="w-4 h-4 text-emerald-400" />, letter: "NC" },
     { id: "history", label: "Historical Records", icon: <History className="w-4 h-4" />, letter: "C" },
     { id: "stats", label: "Statistical Analytics", icon: <BarChart3 className="w-4 h-4" />, letter: "D" },
     { id: "models", label: "Model Research Lab", icon: <FlaskConical className="w-4 h-4" />, letter: "E" },

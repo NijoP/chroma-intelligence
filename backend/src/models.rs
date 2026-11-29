@@ -374,3 +374,108 @@ pub struct WsMessage {
     pub payload: serde_json::Value,
     pub timestamp: i64,
 }
+
+// ==========================================
+// 6. NEXT COLOUR INTELLIGENCE & OBSERVATION
+// ==========================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DigitProb {
+    pub digit: i32,
+    pub probability: f64,
+    pub baseline: f64, // 0.10
+    pub count_observed: usize,
+    pub ci_lower: f64,
+    pub ci_upper: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ColorIndicatorProb {
+    pub color: String, // "RED", "GREEN", "VIOLET"
+    pub probability: f64,
+    pub baseline: f64, // 0.50 for RED, 0.50 for GREEN, 0.20 for VIOLET
+    pub ci_lower: f64,
+    pub ci_upper: f64,
+    pub digits_contributing: Vec<i32>,
+    pub payout_multiplier: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelForecastComparison {
+    pub model_id: String,
+    pub model_name: String,
+    pub prob_red: f64,
+    pub prob_green: f64,
+    pub prob_violet: f64,
+    pub leading_pick: String,
+    pub brier_skill_score: f64,
+    pub oos_brier: f64,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperPredictionScore {
+    pub round_id: String,
+    pub predicted_color: String,
+    pub predicted_prob: f64,
+    pub actual_digit: i32,
+    pub actual_color: String,
+    pub outcome: String, // "WON" / "LOST"
+    pub brier_contribution: f64,
+    pub log_loss_contribution: f64,
+    pub settled_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NextColourForecast {
+    pub target_round_id: String,
+    pub forecast_ts: i64,
+    pub active_phase: String, // "BETTING_OPEN", "BETTING_LOCKED", "RESOLVED"
+    pub seconds_remaining: i32,
+    pub digit_probabilities: Vec<DigitProb>, // Digits 0..=9, sum strictly = 1.0
+    pub color_indicators: Vec<ColorIndicatorProb>, // RED (50% base), GREEN (50% base), VIOLET (20% base)
+    pub total_indicator_probability_sum: f64, // ~1.20 under baseline (120%)
+    pub indicator_sum_explanation: String,
+    pub leading_estimate: String, // "RED", "GREEN", or "EQUILIBRIUM"
+    pub leading_estimate_prob: f64,
+    pub leading_margin_over_baseline: f64,
+    pub research_intelligence_state: String, // "VALIDATED_EXPERIMENTAL_MODEL", "RESEARCH_IN_PROGRESS", "NO_VALIDATED_PREDICTIVE_SIGNAL"
+    pub status_badge_color: String, // "GREEN", "YELLOW", "GREY"
+    pub status_explanation: String,
+    pub models_comparison: Vec<ModelForecastComparison>,
+    pub recent_paper_scores: Vec<PaperPredictionScore>,
+    pub cumulative_brier_score: f64,
+    pub baseline_brier_score: f64,
+    pub brier_skill_score: f64,
+    pub cumulative_log_loss: f64,
+    pub sample_size_evaluated: usize,
+    pub immutable_snapshot_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObservationStatus {
+    pub connection_state: String, // "CONNECTED", "DISCONNECTED", "OBSERVATION_UNAVAILABLE"
+    pub target_url: String,
+    pub game_id: String,
+    pub game_name: String,
+    pub provider: String,
+    pub auth_boundary_note: String,
+    pub last_observation_ts: i64,
+    pub total_rounds_ingested: usize,
+    pub last_round_id: Option<String>,
+    pub last_digit: Option<i32>,
+    pub last_color_display: Option<String>,
+    pub pipeline_health: String,
+    pub active_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObserveRoundRequest {
+    pub round_id: String,
+    pub digit: i32,
+    pub source_id: Option<String>,
+    pub evidence_ref: Option<String>,
+    pub server_seed_hash: Option<String>,
+    pub server_seed: Option<String>,
+    pub client_seed: Option<String>,
+}

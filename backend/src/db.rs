@@ -65,6 +65,9 @@ impl Database {
             )?;
         }
 
+        // Ensure backward compatibility if rounds table existed before schema 001
+        let _ = conn.execute("ALTER TABLE rounds ADD COLUMN game_profile_id TEXT NOT NULL DEFAULT 'DEFAULT_CP_V1'", []);
+
         Ok(())
     }
 
@@ -345,6 +348,9 @@ impl Database {
                 ev.hash_sha256,
             ],
         )?;
+        // Ensure backward compatibility if rounds table existed before schema 001
+        let _ = conn.execute("ALTER TABLE rounds ADD COLUMN game_profile_id TEXT NOT NULL DEFAULT 'DEFAULT_CP_V1'", []);
+
         Ok(())
     }
 

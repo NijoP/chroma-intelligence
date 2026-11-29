@@ -14,6 +14,7 @@ import { HistoricalModule } from "./components/HistoricalModule";
 import { LiveMonitorModule } from "./components/LiveMonitorModule";
 import { ModelResearchModule } from "./components/ModelResearchModule";
 import { Navbar } from "./components/Navbar";
+import { NextColourModule } from "./components/NextColourModule";
 import { OverviewModule } from "./components/OverviewModule";
 import { ReaExplorerModule } from "./components/ReaExplorerModule";
 import { StatisticalModule } from "./components/StatisticalModule";
@@ -144,6 +145,7 @@ export const App: React.FC = () => {
       const tabs: ModuleTab[] = [
         "overview",
         "live",
+        "forecast",
         "history",
         "stats",
         "models",
@@ -155,6 +157,8 @@ export const App: React.FC = () => {
       const keyNum = parseInt(e.key, 10);
       if (keyNum >= 1 && keyNum <= 9) {
         setActiveTab(tabs[keyNum - 1]);
+      } else if (e.key === "0") {
+        setActiveTab("config");
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -187,6 +191,14 @@ export const App: React.FC = () => {
             latestRound={rounds[0] || null}
             paperBets={paperBets}
             onBetPlaced={loadData}
+          />
+        )}
+
+        {activeTab === "forecast" && (
+          <NextColourModule
+            countdown={countdown}
+            phase={phase}
+            currentRoundId={currentRoundId}
           />
         )}
 

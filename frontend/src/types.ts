@@ -175,9 +175,94 @@ export interface FairnessVerificationResult {
   audit_details: string;
 }
 
+export interface DigitProb {
+  digit: number;
+  probability: number;
+  baseline: number;
+  count_observed: number;
+  ci_lower: number;
+  ci_upper: number;
+}
+
+export interface ColorIndicatorProb {
+  color: string;
+  probability: number;
+  baseline: number;
+  ci_lower: number;
+  ci_upper: number;
+  digits_contributing: number[];
+  payout_multiplier: number;
+}
+
+export interface ModelForecastComparison {
+  model_id: string;
+  model_name: string;
+  prob_red: number;
+  prob_green: number;
+  prob_violet: number;
+  leading_pick: string;
+  brier_skill_score: number;
+  oos_brier: number;
+  status: string;
+}
+
+export interface PaperPredictionScore {
+  round_id: string;
+  predicted_color: string;
+  predicted_prob: number;
+  actual_digit: number;
+  actual_color: string;
+  outcome: string;
+  brier_contribution: number;
+  log_loss_contribution: number;
+  settled_at: number;
+}
+
+export interface NextColourForecast {
+  target_round_id: string;
+  forecast_ts: number;
+  active_phase: string;
+  seconds_remaining: number;
+  digit_probabilities: DigitProb[];
+  color_indicators: ColorIndicatorProb[];
+  total_indicator_probability_sum: number;
+  indicator_sum_explanation: string;
+  leading_estimate: string;
+  leading_estimate_prob: number;
+  leading_margin_over_baseline: number;
+  research_intelligence_state: string;
+  status_badge_color: string;
+  status_explanation: string;
+  models_comparison: ModelForecastComparison[];
+  recent_paper_scores: PaperPredictionScore[];
+  cumulative_brier_score: number;
+  baseline_brier_score: number;
+  brier_skill_score: number;
+  cumulative_log_loss: number;
+  sample_size_evaluated: number;
+  immutable_snapshot_token: string;
+}
+
+export interface ObservationStatus {
+  connection_state: "CONNECTED" | "DISCONNECTED" | "OBSERVATION_UNAVAILABLE";
+  target_url: string;
+  game_id: string;
+  game_name: string;
+  provider: string;
+  auth_boundary_note: string;
+  last_observation_ts: number;
+  total_rounds_ingested: number;
+  last_round_id: string | null;
+  last_digit: number | null;
+  last_color_display: string | null;
+  pipeline_health: string;
+  active_source: string;
+}
+
 export type ModuleTab =
   | "overview"
   | "live"
+  | "forecast"
   | "history"
   | "stats"
   | "models"
