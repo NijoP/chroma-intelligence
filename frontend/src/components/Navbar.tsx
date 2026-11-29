@@ -1,0 +1,120 @@
+import React from "react";
+import {
+  Activity,
+  BarChart3,
+  Database,
+  Eye,
+  FileSearch,
+  FlaskConical,
+  History,
+  Lock,
+  Radio,
+  Settings,
+  ShieldCheck,
+} from "lucide-react";
+import { ModuleTab } from "../types";
+
+interface NavbarProps {
+  activeTab: ModuleTab;
+  setActiveTab: (tab: ModuleTab) => void;
+  wsConnected: boolean;
+  totalRounds: number;
+}
+
+export const Navbar: React.FC<NavbarProps> = ({
+  activeTab,
+  setActiveTab,
+  wsConnected,
+  totalRounds,
+}) => {
+  const navItems: { id: ModuleTab; label: string; icon: React.ReactNode; letter: string }[] = [
+    { id: "overview", label: "Overview", icon: <Activity className="w-4 h-4" />, letter: "A" },
+    { id: "live", label: "Live Monitor", icon: <Radio className="w-4 h-4" />, letter: "B" },
+    { id: "history", label: "Historical Records", icon: <History className="w-4 h-4" />, letter: "C" },
+    { id: "stats", label: "Statistical Analytics", icon: <BarChart3 className="w-4 h-4" />, letter: "D" },
+    { id: "models", label: "Model Research Lab", icon: <FlaskConical className="w-4 h-4" />, letter: "E" },
+    { id: "fairness", label: "Fairness Verification", icon: <ShieldCheck className="w-4 h-4" />, letter: "F" },
+    { id: "rea", label: "REA Explorer", icon: <FileSearch className="w-4 h-4" />, letter: "G" },
+    { id: "integrity", label: "Data Integrity & Audit", icon: <Database className="w-4 h-4" />, letter: "H" },
+    { id: "config", label: "Config & Logs", icon: <Settings className="w-4 h-4" />, letter: "I" },
+  ];
+
+  return (
+    <header className="border-b border-slate-800 bg-slate-950/90 backdrop-blur sticky top-0 z-50">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between h-16">
+          {/* Logo & Title */}
+          <div className="flex items-center space-x-3">
+            <div className="w-9 h-9 rounded bg-gradient-to-br from-emerald-500/20 via-slate-800 to-red-500/20 border border-slate-700 flex items-center justify-center">
+              <Eye className="w-5 h-5 text-emerald-400" />
+            </div>
+            <div>
+              <div className="flex items-center space-x-2">
+                <span className="font-mono text-base font-bold tracking-wider text-slate-100">
+                  CHROMA<span className="text-emerald-400">.INTEL</span>
+                </span>
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase bg-slate-800 text-slate-400 border border-slate-700">
+                  v1.0 Local
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 font-sans tracking-tight">
+                Colour Game Observability & Statistical Research Terminal
+              </p>
+            </div>
+          </div>
+
+          {/* Right side stats & connection status */}
+          <div className="flex items-center space-x-4">
+            <div className="hidden md:flex items-center space-x-3 text-xs font-mono text-slate-400 bg-slate-900 px-3 py-1.5 rounded border border-slate-800">
+              <div className="flex items-center space-x-1.5">
+                <Lock className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-slate-300">Localhost Isolation</span>
+              </div>
+              <span className="text-slate-700">|</span>
+              <div>
+                <span className="text-slate-500">Rounds:</span>{" "}
+                <span className="text-slate-200 font-semibold">{totalRounds}</span>
+              </div>
+            </div>
+
+            {/* WebSocket status */}
+            <div className="flex items-center space-x-2 text-xs font-mono px-2.5 py-1 rounded bg-slate-900 border border-slate-800">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  wsConnected ? "bg-emerald-400 animate-pulse" : "bg-red-500"
+                }`}
+              />
+              <span className={wsConnected ? "text-emerald-400" : "text-red-400"}>
+                {wsConnected ? "LIVE FEED" : "WS RECONNECTING"}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Tab Navigation Row */}
+        <nav className="flex space-x-1 overflow-x-auto pb-2 scrollbar-none">
+          {navItems.map((item) => {
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`flex items-center space-x-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all whitespace-nowrap cursor-pointer ${
+                  isActive
+                    ? "bg-slate-800 text-emerald-400 border border-emerald-500/30 shadow-sm"
+                    : "text-slate-400 hover:text-slate-200 hover:bg-slate-900"
+                }`}
+              >
+                <span className="text-[10px] font-mono text-slate-500 bg-slate-900/80 px-1 py-0.2 rounded border border-slate-800">
+                  {item.letter}
+                </span>
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+    </header>
+  );
+};

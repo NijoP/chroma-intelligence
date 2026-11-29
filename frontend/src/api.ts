@@ -1,0 +1,132 @@
+import {
+  AuditEntry,
+  EvidenceCapture,
+  FairnessVerificationResult,
+  ModelEvaluation,
+  PaperBet,
+  Round,
+  StatsSummary,
+} from "./types";
+
+const BASE_URL = "/api";
+
+export async function fetchRounds(limit = 100, offset = 0, asc = false): Promise<Round[]> {
+  const res = await fetch(`${BASE_URL}/rounds?limit=${limit}&offset=${offset}&asc=${asc}`);
+  if (!res.ok) throw new Error(`Failed to fetch rounds: ${res.statusText}`);
+  const data = await res.json();
+  return data.rounds;
+}
+
+export async function fetchStats(): Promise<StatsSummary> {
+  const res = await fetch(`${BASE_URL}/stats`);
+  if (!res.ok) throw new Error(`Failed to fetch stats: ${res.statusText}`);
+  return res.json();
+}
+
+export async function fetchModels(): Promise<ModelEvaluation[]> {
+  const res = await fetch(`${BASE_URL}/stats/models`);
+  if (!res.ok) throw new Error(`Failed to fetch models: ${res.statusText}`);
+  const data = await res.json();
+  return data.models;
+}
+
+export async function fetchAuditLog(): Promise<AuditEntry[]> {
+  const res = await fetch(`${BASE_URL}/audit`);
+  if (!res.ok) throw new Error(`Failed to fetch audit log: ${res.statusText}`);
+  const data = await res.json();
+  return data.audit_entries;
+}
+
+export async function fetchEvidence(): Promise<EvidenceCapture[]> {
+  const res = await fetch(`${BASE_URL}/evidence`);
+  if (!res.ok) throw new Error(`Failed to fetch evidence: ${res.statusText}`);
+  const data = await res.json();
+  return data.evidence;
+}
+
+export async function fetchPaperBets(): Promise<PaperBet[]> {
+  const res = await fetch(`${BASE_URL}/paper-bets`);
+  if (!res.ok) throw new Error(`Failed to fetch paper bets: ${res.statusText}`);
+  const data = await res.json();
+  return data.paper_bets;
+}
+
+export async function createPaperBet(
+  round_id: string,
+  model_name: string,
+  bet_target: string,
+  stake_amount: number
+): Promise<PaperBet> {
+  const res = await fetch(`${BASE_URL}/paper-bets`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ round_id, model_name, bet_target, stake_amount }),
+  });
+  if (!res.ok) throw new Error(`Failed to submit paper bet: ${res.statusText}`);
+  const data = await res.json();
+  return data.paper_bet;
+}
+
+export async function updateRound(
+  round_id: string,
+  updates: {
+    digit?: number;
+    primary_color?: string;
+    secondary_color?: string;
+    verification_status?: string;
+    reason: string;
+  }
+): Promise<Round> {
+  const res = await fetch(`${BASE_URL}/rounds/${round_id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(updates),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Failed to update round: ${res.statusText}`);
+  }
+  const data = await res.json();
+  return data.round;
+}
+
+export async function verifyFairness(
+  server_seed: string,
+  server_seed_hash: string,
+  client_seed?: string,
+  round_id?: string
+): Promise<FairnessVerificationResult> {
+  const res = await fetch(`${BASE_URL}/fairness/verify`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ server_seed, server_seed_hash, client_seed, round_id }),
+  });
+  if (!res.ok) throw new Error(`Failed to verify fairness: ${res.statusText}`);
+  return res.json();
+}
+
+export async function importJsonRounds(
+  rounds: any[],
+  reason: string
+): Promise<{ imported_count: number; skipped_duplicates: number }> {
+  const res = await fetch(`${BASE_URL}/import/json`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rounds, reason }),
+  });
+  if (!res.ok) throw new Error(`Failed to import JSON rounds: ${res.statusText}`);
+  return res.json();
+}
+
+export async function importCsvRounds(
+  csv_text: string,
+  reason: string
+): Promise<{ imported_count: number; skipped_duplicates: number }> {
+  const res = await fetch(`${BASE_URL}/import/csv`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ csv_text, reason }),
+  });
+  if (!res.ok) throw new Error(`Failed to import CSV rounds: ${res.statusText}`);
+  return res.json();
+}
