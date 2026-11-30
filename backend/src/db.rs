@@ -79,6 +79,32 @@ impl Database {
             )?;
         }
 
+        // Migration 4: Live Web Data Isolation & Strict Provenance Partitions
+        if !applied_versions.contains(&4) {
+            let _ = conn.execute("ALTER TABLE rounds ADD COLUMN data_partition TEXT NOT NULL DEFAULT 'LIVE_WEB_OBSERVED'", []);
+            let _ = conn.execute("ALTER TABLE rounds ADD COLUMN source_url TEXT DEFAULT 'https://indian.1xbet.com/en/slots/game/101345/color-prediction'", []);
+
+            // Quarantine all synthetic simulator records into 'SIMULATED_TEST'
+            let _ = conn.execute(
+                "UPDATE rounds SET data_partition = 'SIMULATED_TEST', verification_status = 'SIMULATED_TEST'
+                 WHERE source_id = 'synthetic-simulator' OR verification_status = 'simulated' OR verification_status = 'SIMULATED'",
+                [],
+            );
+
+            // Reclassify all verified observations into 'LIVE_WEB_OBSERVED'
+            let _ = conn.execute(
+                "UPDATE rounds SET data_partition = 'LIVE_WEB_OBSERVED', verification_status = 'LIVE_WEB_OBSERVED'
+                 WHERE verification_status = 'verified' OR source_id LIKE '%live%' OR source_id LIKE '%rea%'",
+                [],
+            );
+
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (4, ?1, 'Live Web Data Isolation & Strict Provenance Partitions')",
+                params![now],
+            )?;
+        }
+
         // Ensure backward compatibility if rounds table existed before schema 001
         let _ = conn.execute("ALTER TABLE rounds ADD COLUMN game_profile_id TEXT NOT NULL DEFAULT 'DEFAULT_CP_V1'", []);
 
@@ -93,6 +119,7 @@ impl Database {
                     observation_ts, result_ts, source_id, evidence_ref, verification_status,
                     server_seed_hash, server_seed, client_seed, created_at
              FROM rounds
+             WHERE data_partition != 'SIMULATED_TEST'
              ORDER BY round_id {}
              LIMIT ?1 OFFSET ?2",
             order
@@ -126,38 +153,122 @@ impl Database {
         Ok(rounds)
     }
 
-    /// Retrieve research rounds with strict separation between verified and simulated data.
-    /// If verified rounds exist (count >= 10), returns ONLY verified rounds with data source "VERIFIED".
-    /// If only simulated rounds exist, returns simulated rounds with data source "SIMULATED".
-    /// Never mixes verified and simulated records!
+    /// Retrieve operational research rounds.
+    /// Strictly queries live observations partition (LIVE_WEB_OBSERVED) or manual imports.
+    /// Synthetic test records are strictly barred from production operational queries.
     pub fn get_research_rounds(&self, limit: usize) -> Result<(Vec<Round>, String)> {
         let conn = self.conn.lock().unwrap();
-        let verified_count: i64 = conn
+        let live_count: i64 = conn
             .query_row(
-                "SELECT count(*) FROM rounds WHERE verification_status = 'verified'",
+                "SELECT count(*) FROM rounds WHERE data_partition = 'LIVE_WEB_OBSERVED'",
                 [],
                 |r| r.get(0),
             )
             .unwrap_or(0);
 
-        let (where_clause, data_source) = if verified_count >= 10 {
-            ("WHERE verification_status = 'verified'", "VERIFIED".to_string())
-        } else {
-            ("", "SIMULATED".to_string())
-        };
+        if live_count > 0 {
+            let mut stmt = conn.prepare(
+                "SELECT round_id, game_profile_id, digit, primary_color, secondary_color, color_display,
+                        observation_ts, result_ts, source_id, evidence_ref, verification_status,
+                        server_seed_hash, server_seed, client_seed, created_at
+                 FROM rounds
+                 WHERE data_partition = 'LIVE_WEB_OBSERVED'
+                 ORDER BY round_id ASC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit as i64], |row| {
+                Ok(Round {
+                    round_id: row.get(0)?,
+                    game_profile_id: row.get(1)?,
+                    digit: row.get(2)?,
+                    primary_color: row.get(3)?,
+                    secondary_color: row.get(4)?,
+                    color_display: row.get(5)?,
+                    observation_ts: row.get(6)?,
+                    result_ts: row.get(7)?,
+                    source_id: row.get(8)?,
+                    evidence_ref: row.get(9)?,
+                    verification_status: row.get(10)?,
+                    server_seed_hash: row.get(11)?,
+                    server_seed: row.get(12)?,
+                    client_seed: row.get(13)?,
+                    created_at: row.get(14)?,
+                })
+            })?;
+            let mut rounds = Vec::new();
+            for r in rows {
+                rounds.push(r?);
+            }
+            return Ok((rounds, "LIVE_WEB_OBSERVED".to_string()));
+        }
 
-        let query = format!(
+        // Check if manual imports exist
+        let manual_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM rounds WHERE data_partition = 'MANUALLY_IMPORTED'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
+        if manual_count > 0 {
+            let mut stmt = conn.prepare(
+                "SELECT round_id, game_profile_id, digit, primary_color, secondary_color, color_display,
+                        observation_ts, result_ts, source_id, evidence_ref, verification_status,
+                        server_seed_hash, server_seed, client_seed, created_at
+                 FROM rounds
+                 WHERE data_partition = 'MANUALLY_IMPORTED'
+                 ORDER BY round_id ASC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit as i64], |row| {
+                Ok(Round {
+                    round_id: row.get(0)?,
+                    game_profile_id: row.get(1)?,
+                    digit: row.get(2)?,
+                    primary_color: row.get(3)?,
+                    secondary_color: row.get(4)?,
+                    color_display: row.get(5)?,
+                    observation_ts: row.get(6)?,
+                    result_ts: row.get(7)?,
+                    source_id: row.get(8)?,
+                    evidence_ref: row.get(9)?,
+                    verification_status: row.get(10)?,
+                    server_seed_hash: row.get(11)?,
+                    server_seed: row.get(12)?,
+                    client_seed: row.get(13)?,
+                    created_at: row.get(14)?,
+                })
+            })?;
+            let mut rounds = Vec::new();
+            for r in rows {
+                rounds.push(r?);
+            }
+            return Ok((rounds, "MANUALLY_IMPORTED".to_string()));
+        }
+
+        // Zero live or manual data available
+        Ok((Vec::new(), "NO_LIVE_DATA".to_string()))
+    }
+
+    /// Explicit partition query: Production live web observations
+    pub fn get_live_web_rounds(&self, limit: usize) -> Result<Vec<Round>> {
+        let (rounds, _) = self.get_research_rounds(limit)?;
+        Ok(rounds)
+    }
+
+    /// Explicit partition query: Test fixtures exclusively for testing
+    pub fn get_simulated_test_rounds(&self, limit: usize) -> Result<Vec<Round>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
             "SELECT round_id, game_profile_id, digit, primary_color, secondary_color, color_display,
                     observation_ts, result_ts, source_id, evidence_ref, verification_status,
                     server_seed_hash, server_seed, client_seed, created_at
              FROM rounds
-             {}
+             WHERE data_partition = 'SIMULATED_TEST'
              ORDER BY round_id ASC
              LIMIT ?1",
-            where_clause
-        );
-
-        let mut stmt = conn.prepare(&query)?;
+        )?;
         let rows = stmt.query_map(params![limit as i64], |row| {
             Ok(Round {
                 round_id: row.get(0)?,
@@ -177,12 +288,11 @@ impl Database {
                 created_at: row.get(14)?,
             })
         })?;
-
         let mut rounds = Vec::new();
         for r in rows {
             rounds.push(r?);
         }
-        Ok((rounds, data_source))
+        Ok(rounds)
     }
 
     pub fn get_all_rounds_chronological(&self) -> Result<Vec<Round>> {
@@ -269,12 +379,24 @@ impl Database {
             return Ok(false);
         }
 
+        let partition = match round.verification_status.as_str() {
+            "LIVE_WEB_OBSERVED" | "verified" => "LIVE_WEB_OBSERVED",
+            "MANUALLY_IMPORTED" | "manual" => "MANUALLY_IMPORTED",
+            _ => "SIMULATED_TEST",
+        };
+        let canonical_status = match round.verification_status.as_str() {
+            "LIVE_WEB_OBSERVED" | "verified" => "LIVE_WEB_OBSERVED",
+            "MANUALLY_IMPORTED" | "manual" => "MANUALLY_IMPORTED",
+            _ => "SIMULATED_TEST",
+        };
+        let source_url = "https://indian.1xbet.com/en/slots/game/101345/color-prediction";
+
         conn.execute(
             "INSERT INTO rounds (
                 round_id, game_profile_id, digit, primary_color, secondary_color, color_display,
                 observation_ts, result_ts, source_id, evidence_ref, verification_status,
-                server_seed_hash, server_seed, client_seed, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                server_seed_hash, server_seed, client_seed, created_at, data_partition, source_url
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 round.round_id,
                 round.game_profile_id,
@@ -286,11 +408,13 @@ impl Database {
                 round.result_ts,
                 round.source_id,
                 round.evidence_ref,
-                round.verification_status,
+                canonical_status,
                 round.server_seed_hash,
                 round.server_seed,
                 round.client_seed,
                 round.created_at,
+                partition,
+                source_url,
             ],
         )?;
 

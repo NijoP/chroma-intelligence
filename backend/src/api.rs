@@ -540,7 +540,7 @@ pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> 
 
 // GET /api/models/advanced
 pub async fn get_advanced_models_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let rounds = match state.db.get_rounds(500, 0, true) {
+    let (rounds, _source) = match state.db.get_research_rounds(500) {
         Ok(r) => r,
         Err(e) => {
             return (
@@ -567,17 +567,22 @@ pub async fn get_advanced_models_handler(State(state): State<AppState>) -> impl 
 
 // GET /api/observation/status
 pub async fn get_observation_status_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let rounds = state.db.get_rounds(1, 0, false).unwrap_or_default();
-    let total_count = match state.db.get_rounds(1000, 0, false) {
-        Ok(r) => r.len(),
+    let (rounds, data_source) = state.db.get_research_rounds(1).unwrap_or_default();
+    let total_count = match state.db.get_research_rounds(1000) {
+        Ok((r, _)) => r.len(),
         Err(_) => 0,
     };
 
     let last_round = rounds.first();
     let now = chrono::Utc::now().timestamp_millis();
+    let r_state = state.round_state.get_state();
 
     let status = ObservationStatus {
-        connection_state: "OBSERVATION_UNAVAILABLE".to_string(),
+        connection_state: if r_state.source_connection_status == "OBSERVED_LIVE" {
+            "CONNECTED".to_string()
+        } else {
+            "OBSERVATION_UNAVAILABLE".to_string()
+        },
         target_url: "https://1x-bet-indian.com/en/slots/game/101345/color-prediction (canonical: indian.1xbet.com)".to_string(),
         game_id: "101345".to_string(),
         game_name: "Color Prediction".to_string(),
@@ -588,7 +593,7 @@ pub async fn get_observation_status_handler(State(state): State<AppState>) -> im
         last_round_id: last_round.map(|r| r.round_id.clone()),
         last_digit: last_round.and_then(|r| r.digit),
         last_color_display: last_round.map(|r| r.color_display.clone()),
-        pipeline_health: "STANDBY_READY".to_string(),
+        pipeline_health: if data_source == "LIVE_WEB_OBSERVED" { "LIVE_INGEST".to_string() } else { "STANDBY_READY".to_string() },
         active_source: last_round.map(|r| r.source_id.clone()).unwrap_or_else(|| "live-monitor-ticker".to_string()),
     };
 

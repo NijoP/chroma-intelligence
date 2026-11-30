@@ -90,31 +90,37 @@ export const Navbar: React.FC<NavbarProps> = ({
                 className={`w-2 h-2 rounded-full ${
                   !wsConnected
                     ? "bg-red-500"
-                    : roundState?.source_provenance === "LIVE_OBSERVED"
+                    : roundState?.source_connection_status === "OBSERVED_LIVE"
                     ? "bg-emerald-400 animate-pulse"
-                    : roundState?.source_provenance === "MANUAL_VERIFIED"
+                    : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
+                    ? "bg-amber-400 animate-pulse"
+                    : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                     ? "bg-cyan-400"
-                    : "bg-purple-400"
+                    : "bg-slate-500"
                 }`}
               />
               <span
                 className={
                   !wsConnected
                     ? "text-red-400"
-                    : roundState?.source_provenance === "LIVE_OBSERVED"
+                    : roundState?.source_connection_status === "OBSERVED_LIVE"
                     ? "text-emerald-400 font-bold"
-                    : roundState?.source_provenance === "MANUAL_VERIFIED"
+                    : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
+                    ? "text-amber-400 font-bold"
+                    : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                     ? "text-cyan-400 font-bold"
-                    : "text-purple-300 font-bold"
+                    : "text-slate-400 font-bold"
                 }
               >
                 {!wsConnected
                   ? "WS RECONNECTING"
-                  : roundState?.source_provenance === "LIVE_OBSERVED"
-                  ? "OBSERVED LIVE"
-                  : roundState?.source_provenance === "MANUAL_VERIFIED"
+                  : roundState?.source_connection_status === "OBSERVED_LIVE"
+                  ? "LIVE FEED (1xBet #101345)"
+                  : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
+                  ? "SOURCE NOT VERIFIED"
+                  : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                   ? "MANUAL OBSERVED"
-                  : "SIMULATED STREAM"}
+                  : "NO LIVE DATA"}
               </span>
             </div>
           </div>

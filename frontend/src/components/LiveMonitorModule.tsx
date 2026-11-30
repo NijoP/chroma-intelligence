@@ -141,14 +141,22 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded text-[10px] uppercase font-mono border ${
-                      roundState?.source_provenance === "LIVE_OBSERVED"
+                      roundState?.source_connection_status === "OBSERVED_LIVE"
                         ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
-                        : roundState?.source_provenance === "MANUAL_VERIFIED"
+                        : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
+                        ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
+                        : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                         ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/30"
-                        : "bg-purple-500/10 text-purple-400 border-purple-500/30"
+                        : "bg-slate-800 text-slate-400 border-slate-700"
                     }`}
                   >
-                    {roundState?.source_provenance || "SIMULATED_TEST"}
+                    {roundState?.source_connection_status === "OBSERVED_LIVE"
+                      ? "LIVE_WEB_OBSERVED"
+                      : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
+                      ? "SOURCE_NOT_VERIFIED"
+                      : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
+                      ? "MANUALLY_IMPORTED"
+                      : "NO_LIVE_DATA"}
                   </span>
                 </div>
               </div>

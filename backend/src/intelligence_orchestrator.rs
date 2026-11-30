@@ -209,10 +209,10 @@ impl IntelligenceOrchestrator {
         time_remaining_secs: i32,
         phase: &str,
     ) -> NextColourForecast {
-        // Step 1: Retrieve available historical observations (strict separation of verified vs simulated)
+        // Step 1: Retrieve available live/imported observations (strict data partition)
         let (raw_rounds, data_source) = db
             .get_research_rounds(300)
-            .unwrap_or_else(|_| (Vec::new(), "SIMULATED".to_string()));
+            .unwrap_or_else(|_| (Vec::new(), "NO_LIVE_DATA".to_string()));
 
         // Step 2: Validate source and chronological order
         let mut valid_rounds: Vec<Round> = raw_rounds
@@ -229,15 +229,61 @@ impl IntelligenceOrchestrator {
                     if let Ok(num) = lr.round_id.parse::<i64>() {
                         format!("{}", num + 1)
                     } else {
-                        "2026112900001".to_string()
+                        "AWAITING_TARGET".to_string()
                     }
                 } else {
-                    "2026112900001".to_string()
+                    "AWAITING_TARGET".to_string()
                 }
             }
         };
 
-        // Steps 4 to 10: Run full mathematical and statistical analysis
+        // Check Directive 6: Strict Operational State Handling
+        if data_source == "NO_LIVE_DATA" || valid_rounds.is_empty() {
+            let mut forecast = Self::generate_forecast(
+                &[],
+                &target_round_id,
+                time_remaining_secs,
+                phase,
+                None,
+            );
+            forecast.research_intelligence_state = "NO_LIVE_DATA".to_string();
+            forecast.leading_estimate = "NO LIVE DATA".to_string();
+            forecast.leading_estimate_prob = 0.5000;
+            forecast.leading_margin_over_baseline = 0.0000;
+            forecast.status_badge_color = "GREY".to_string();
+            forecast.status_explanation = "No live web observations connected. Connect authorized browser bridge on indian.1xbet.com or 1x-bet-indian.com to activate live forecasting.".to_string();
+            forecast.selected_model_name = "None (Awaiting Live Feed)".to_string();
+            forecast.confidence_label = "No live data available".to_string();
+            forecast.data_source = "DISCONNECTED".to_string();
+            forecast.baseline_retained = true;
+            return forecast;
+        }
+
+        if valid_rounds.len() < 10 {
+            let mut forecast = Self::generate_forecast(
+                &valid_rounds,
+                &target_round_id,
+                time_remaining_secs,
+                phase,
+                Some(db),
+            );
+            forecast.research_intelligence_state = "INSUFFICIENT_LIVE_OBSERVATIONS".to_string();
+            forecast.leading_estimate = "INSUFFICIENT LIVE OBSERVATIONS".to_string();
+            forecast.leading_estimate_prob = 0.5000;
+            forecast.leading_margin_over_baseline = 0.0000;
+            forecast.status_badge_color = "YELLOW".to_string();
+            forecast.status_explanation = format!(
+                "Observed {} live rounds. Minimum sample size for statistical calibration is 10 verified live observations.",
+                valid_rounds.len()
+            );
+            forecast.selected_model_name = "Uniform Null Baseline (Theoretical)".to_string();
+            forecast.confidence_label = "Holdout sample size insufficient (<10 rounds)".to_string();
+            forecast.data_source = data_source;
+            forecast.baseline_retained = true;
+            return forecast;
+        }
+
+        // Steps 4 to 10: Run full mathematical and statistical analysis on live records
         let mut forecast = Self::generate_forecast(
             &valid_rounds,
             &target_round_id,
@@ -247,6 +293,15 @@ impl IntelligenceOrchestrator {
         );
 
         forecast.data_source = data_source;
+
+        // If models degrade, label correctly per Directive 6: NO VALIDATED PREDICTIVE SIGNAL
+        if forecast.baseline_retained {
+            forecast.research_intelligence_state = "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string();
+            forecast.leading_estimate = "NO VALIDATED PREDICTIVE SIGNAL".to_string();
+            forecast.selected_model_name = "Uniform Null Baseline (Theoretical)".to_string();
+            forecast.confidence_label = "Zero validated edge over random chance (BSS ≤ 0)".to_string();
+            forecast.status_explanation = "Experimental models show no verified out-of-sample skill over random chance on live web data. Theoretical 50/50 uniform baseline retained.".to_string();
+        }
 
         // Step 11: Save forecast snapshot against correct target round
         let now = chrono::Utc::now().timestamp_millis();
@@ -416,7 +471,7 @@ mod tests {
         );
 
         assert_eq!(forecast.target_round_id, "2026112900036");
-        assert_eq!(forecast.data_source, "VERIFIED");
+        assert_eq!(forecast.data_source, "LIVE_WEB_OBSERVED");
         assert!(!forecast.selected_model_name.is_empty());
         assert!(!forecast.confidence_label.is_empty());
 

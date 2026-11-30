@@ -69,52 +69,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         round_state: round_state_service.clone(),
     };
 
-    // Authoritative Server-Side Round & Countdown Ticker Worker
+    // Authoritative Server-Side Round & Countdown Ticker Worker (Monotonic Tick & Staleness Watchdog)
+    // PRODUCTION DISCIPLINE: Zero synthetic round generation. Rounds only advance upon verified live observation.
     let worker_tx = broadcast_tx.clone();
-    let worker_db = db.clone();
     let worker_round_state = round_state_service.clone();
 
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-
-            let st = worker_round_state.tick_countdown(&worker_tx);
-
-            // When countdown reaches 0 and NO live observation is active, simulate synthetic round transition
-            if st.visible_countdown_seconds == Some(0) && st.source_provenance != "LIVE_OBSERVED" {
-                let digit = (rand::random::<u32>() % 10) as i32;
-                let sync_evt = ObservationSyncEvent {
-                    id: None,
-                    source_type: "SYNTHETIC_TEST".to_string(),
-                    event_name: "ROUND_SETTLED".to_string(),
-                    round_id: st.current_round_id.clone(),
-                    observed_countdown: Some(0),
-                    observed_digit: Some(digit),
-                    observed_color: None,
-                    raw_payload_json: None,
-                    latency_ms: Some(0),
-                    received_at: chrono::Utc::now().timestamp_millis(),
-                };
-
-                let _ = worker_round_state.handle_observation_event(&sync_evt, &worker_db, &worker_tx);
-
-                // Prepare next synthetic 10s countdown window
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                let next_st = worker_round_state.get_state();
-                let announce_evt = ObservationSyncEvent {
-                    id: None,
-                    source_type: "SYNTHETIC_TEST".to_string(),
-                    event_name: "ROUND_ANNOUNCED".to_string(),
-                    round_id: next_st.current_round_id.clone(),
-                    observed_countdown: Some(10),
-                    observed_digit: None,
-                    observed_color: None,
-                    raw_payload_json: None,
-                    latency_ms: Some(0),
-                    received_at: chrono::Utc::now().timestamp_millis(),
-                };
-                let _ = worker_round_state.handle_observation_event(&announce_evt, &worker_db, &worker_tx);
-            }
+            worker_round_state.tick_countdown(&worker_tx);
         }
     });
 

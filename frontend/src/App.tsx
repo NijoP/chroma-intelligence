@@ -44,9 +44,9 @@ export const App: React.FC = () => {
 
   // WebSocket Live Monitor State
   const [wsConnected, setWsConnected] = useState(false);
-  const [countdown, setCountdown] = useState<number>(30);
-  const [phase, setPhase] = useState<string>("BETTING_OPEN");
-  const [currentRoundId, setCurrentRoundId] = useState<string>("2026112900121");
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const [phase, setPhase] = useState<string>("AWAITING_LIVE_FEED");
+  const [currentRoundId, setCurrentRoundId] = useState<string>("");
   const wsRef = useRef<WebSocket | null>(null);
 
   const loadData = async () => {
@@ -70,9 +70,7 @@ export const App: React.FC = () => {
       setPaperBets(betsData);
       if (rStateData) {
         setRoundState(rStateData);
-        if (rStateData.visible_countdown_seconds !== null && rStateData.visible_countdown_seconds !== undefined) {
-          setCountdown(rStateData.visible_countdown_seconds);
-        }
+        setCountdown(rStateData.visible_countdown_seconds ?? null);
         setPhase(rStateData.game_phase);
         setCurrentRoundId(rStateData.current_round_id);
       }
@@ -110,9 +108,7 @@ export const App: React.FC = () => {
           const msg = JSON.parse(event.data);
           if (msg.event_type === "ROUND_STATE_UPDATE") {
             setRoundState(msg.payload);
-            if (msg.payload.visible_countdown_seconds !== null && msg.payload.visible_countdown_seconds !== undefined) {
-              setCountdown(msg.payload.visible_countdown_seconds);
-            }
+            setCountdown(msg.payload.visible_countdown_seconds ?? null);
             setPhase(msg.payload.game_phase);
             if (msg.payload.current_round_id) {
               setCurrentRoundId(msg.payload.current_round_id);
@@ -125,7 +121,7 @@ export const App: React.FC = () => {
             }
           } else if (msg.event_type === "ROUND_REVEAL") {
             setPhase("ROUND_SETTLED");
-            setCountdown(0);
+            setCountdown(null);
             loadData();
           }
         } catch (e) {
@@ -203,7 +199,7 @@ export const App: React.FC = () => {
 
         {activeTab === "live" && (
           <LiveMonitorModule
-            countdown={roundState?.visible_countdown_seconds ?? countdown}
+            countdown={roundState?.visible_countdown_seconds ?? countdown ?? 0}
             phase={roundState?.game_phase ?? phase}
             currentRoundId={roundState?.current_round_id ?? currentRoundId}
             latestRound={rounds[0] || null}

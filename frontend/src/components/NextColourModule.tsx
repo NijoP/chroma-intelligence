@@ -45,7 +45,7 @@ import {
 } from "../api";
 
 interface NextColourModuleProps {
-  countdown: number;
+  countdown: number | null;
   phase: string;
   currentRoundId: string;
   roundState?: GameRoundState | null;
@@ -111,12 +111,19 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
   const greenIndicator = forecast.color_indicators.find((c) => c.color === "GREEN");
   const violetIndicator = forecast.color_indicators.find((c) => c.color === "VIOLET");
   const isLocked = (roundState?.game_phase || phase) === "BETTING_LOCKED";
-  const displayCountdown = roundState?.visible_countdown_seconds !== null && roundState?.visible_countdown_seconds !== undefined
+  const isLiveConnected = (roundState?.source_connection_status === "OBSERVED_LIVE" || roundState?.source_provenance === "LIVE_WEB_OBSERVED") && !diagnostics?.is_feed_stale && roundState?.data_freshness !== "DISCONNECTED";
+  const isSourceUnverified = roundState?.source_connection_status === "SOURCE_NOT_VERIFIED";
+  const isNoLiveData = roundState?.source_connection_status === "NO_LIVE_DATA" || roundState?.data_freshness === "DISCONNECTED" || !roundState?.source_connection_status || roundState?.source_provenance === "AWAITING_LIVE_FEED" || forecast.data_source === "NO_LIVE_DATA";
+  const isFeedStale = diagnostics?.is_feed_stale || roundState?.data_freshness === "STALE";
+  const liveCount = obsStatus?.total_rounds_ingested || 0;
+  const isInsufficientData = isLiveConnected && liveCount < 10;
+
+  const displayCountdown = (roundState?.visible_countdown_seconds !== null && roundState?.visible_countdown_seconds !== undefined && !isNoLiveData)
     ? roundState.visible_countdown_seconds
-    : countdown;
-  const decisionWindow = roundState?.forecast_decision_window_secs !== null && roundState?.forecast_decision_window_secs !== undefined
+    : null;
+  const decisionWindow = (roundState?.forecast_decision_window_secs !== null && roundState?.forecast_decision_window_secs !== undefined && !isNoLiveData)
     ? roundState.forecast_decision_window_secs
-    : Math.max(0, displayCountdown - 4);
+    : (displayCountdown !== null ? Math.max(0, displayCountdown - 4) : null);
 
   // Active top model
   const activeModel =
@@ -137,18 +144,17 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
   const hasPickDivergence = latestSnapshot && !forecast.baseline_retained && latestSnapshot.leading_color !== forecast.leading_estimate;
 
   // Provenance formatting
-  const provenance = roundState?.source_provenance || "SIMULATED_TEST";
-  const isFeedStale = diagnostics?.is_feed_stale || roundState?.data_freshness === "STALE";
+  const provenance = roundState?.source_provenance || "NO_LIVE_DATA";
 
   const effectiveModelName =
     forecast.selected_model_name || activeModel?.model_name || "Ensemble Mixture (Stacking)";
   const effectiveDataSource =
     forecast.data_source ||
-    (roundState?.source_provenance === "LIVE_OBSERVED"
-      ? "VERIFIED"
-      : roundState?.source_provenance === "MANUAL_VERIFIED"
-      ? "IMPORTED"
-      : "SIMULATED");
+    (roundState?.source_provenance === "LIVE_WEB_OBSERVED" || roundState?.source_provenance === "LIVE_OBSERVED"
+      ? "LIVE_WEB_OBSERVED"
+      : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
+      ? "MANUALLY_IMPORTED"
+      : "NO_LIVE_DATA");
   const effectiveConfidence =
     forecast.confidence_label ||
     (forecast.baseline_retained
@@ -212,37 +218,43 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             <div className="flex items-center space-x-1.5">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  provenance === "LIVE_OBSERVED"
+                  isLiveConnected
                     ? "bg-emerald-400 animate-pulse"
-                    : provenance === "MANUAL_VERIFIED"
-                    ? "bg-cyan-400 animate-pulse"
+                    : isSourceUnverified
+                    ? "bg-amber-400 animate-pulse"
                     : isFeedStale
                     ? "bg-amber-400 animate-pulse"
-                    : "bg-purple-400"
+                    : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
+                    ? "bg-cyan-400 animate-pulse"
+                    : "bg-slate-500"
                 }`}
               />
               <span
                 className={`font-bold truncate text-[11px] ${
-                  provenance === "LIVE_OBSERVED"
+                  isLiveConnected
                     ? "text-emerald-400"
-                    : provenance === "MANUAL_VERIFIED"
-                    ? "text-cyan-400"
+                    : isSourceUnverified
+                    ? "text-amber-400"
                     : isFeedStale
                     ? "text-amber-400"
-                    : "text-purple-300"
+                    : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
+                    ? "text-cyan-400"
+                    : "text-slate-400"
                 }`}
               >
-                {provenance === "LIVE_OBSERVED"
-                  ? "OBSERVED LIVE"
-                  : provenance === "MANUAL_VERIFIED"
-                  ? "MANUAL VERIFIED"
+                {isLiveConnected
+                  ? "LIVE_WEB_OBSERVED"
+                  : isSourceUnverified
+                  ? "SOURCE_NOT_VERIFIED"
                   : isFeedStale
-                  ? "STALE / DISCONNECTED"
-                  : "SIMULATED TEST"}
+                  ? "STALE_DATA"
+                  : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
+                  ? "MANUALLY_IMPORTED"
+                  : "NO_LIVE_DATA"}
               </span>
             </div>
             <span className="text-[10px] text-slate-500 block truncate">
-              {roundState?.source_id || "synthetic-stream"}
+              {isLiveConnected ? "1xbet-live-bridge (#101345)" : roundState?.source_id || "Awaiting Live Observer"}
             </span>
           </div>
 
@@ -250,7 +262,7 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800/80 space-y-1">
             <span className="text-[10px] text-slate-500 uppercase font-semibold block">Current Round</span>
             <span className="text-sm font-bold text-slate-100 block">
-              #{roundState?.current_round_id || currentRoundId}
+              {roundState?.current_round_id ? `#${roundState.current_round_id}` : "Awaiting Stream"}
             </span>
             <span className="text-[10px] text-slate-500 block">Active Ingest Window</span>
           </div>
@@ -259,30 +271,32 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800/80 space-y-1">
             <span className="text-[10px] text-slate-500 uppercase font-semibold block">Next Target Round</span>
             <span className="text-sm font-bold text-emerald-400 block">
-              #{authoritativeTargetRound}
+              {authoritativeTargetRound ? `#${authoritativeTargetRound}` : "Awaiting Stream"}
             </span>
             <span className="text-[10px] text-slate-500 block">Forecast Horizon Target</span>
           </div>
 
-          {/* Tile 4: Actual Countdown (~10s Authoritative) */}
+          {/* Tile 4: Actual Countdown */}
           <div className={`p-3 rounded-lg border space-y-1 ${
             isLocked
               ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
-              : "bg-slate-950/80 border-slate-800/80 text-emerald-400"
+              : displayCountdown !== null
+              ? "bg-slate-950/80 border-slate-800/80 text-emerald-400"
+              : "bg-slate-950/80 border-slate-800/80 text-slate-400"
           }`}>
             <span className="text-[10px] text-slate-500 uppercase font-semibold block">
               {isLocked ? "Betting Locked" : "Game Countdown"}
             </span>
             <div className="flex items-baseline space-x-2">
               <span className="text-base font-bold">
-                {displayCountdown}s
+                {displayCountdown !== null ? `${displayCountdown}s` : "IDLE"}
               </span>
               <span className="text-[10px] text-slate-400 font-normal">
-                (Cutoff: T-4s)
+                {displayCountdown !== null ? "(Cutoff: T-4s)" : "(No Live Stream)"}
               </span>
             </div>
             <span className="text-[10px] text-slate-500 block">
-              {roundState?.countdown_semantics || "BETTING_CLOSING_SECS"}
+              {roundState?.countdown_semantics || (displayCountdown !== null ? "BETTING_CLOSING_SECS" : "AWAITING_LIVE_INGEST")}
             </span>
           </div>
 
@@ -372,23 +386,25 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           <div className="flex items-center space-x-3">
             <span className="px-3 py-1 rounded-full text-xs font-mono font-bold bg-slate-800 text-slate-200 border border-slate-700 flex items-center gap-1.5">
               <span>TARGET ROUND:</span>
-              <span className="text-emerald-400">#{authoritativeTargetRound}</span>
+              <span className="text-emerald-400">{authoritativeTargetRound && !isNoLiveData ? `#${authoritativeTargetRound}` : "AWAITING STREAM"}</span>
             </span>
 
             <span className={`px-3 py-1 rounded-full text-xs font-mono font-bold border flex items-center gap-1.5 ${
-              isLocked
+              isNoLiveData
+                ? "bg-slate-800 text-slate-400 border-slate-700"
+                : isLocked
                 ? "bg-rose-500/10 text-rose-300 border-rose-500/30"
                 : "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
             }`}>
               <Clock className="w-3.5 h-3.5" />
-              <span>{displayCountdown}s</span>
-              <span className="text-[10px] opacity-75">{isLocked ? "LOCKED" : "OPEN"}</span>
+              <span>{displayCountdown !== null ? `${displayCountdown}s` : "IDLE"}</span>
+              <span className="text-[10px] opacity-75">{isNoLiveData ? "NO LIVE STREAM" : isLocked ? "LOCKED" : "OPEN"}</span>
             </span>
           </div>
         </div>
 
         {/* Degraded Model Honest Notification */}
-        {isModelDegraded && (
+        {isModelDegraded && !isNoLiveData && (
           <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs font-mono flex items-start space-x-3">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
@@ -402,45 +418,98 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           </div>
         )}
 
-        {/* Central Leading Colour Showcase */}
-        <div className="p-8 rounded-2xl bg-slate-950/80 border border-slate-800/90 text-center space-y-3 relative overflow-hidden shadow-inner">
-          <span className="text-xs uppercase tracking-widest font-mono text-slate-500 block font-semibold">
-            ESTIMATED LEADING COLOUR
-          </span>
-
-          <div className="flex items-center justify-center">
-            {forecast.leading_estimate === "RED" ? (
-              <div className="flex items-center space-x-4">
-                <span className="w-5 h-5 rounded-full bg-red-500 shadow-[0_0_20px_rgba(239,68,68,0.7)] animate-pulse" />
-                <span className="text-6xl font-black font-mono tracking-tight text-red-400 drop-shadow-md">
-                  RED
-                </span>
-                <span className="text-3xl font-bold font-mono text-slate-200">
-                  {((redIndicator?.probability || 0.5) * 100).toFixed(2)}%
-                </span>
-              </div>
-            ) : forecast.leading_estimate === "GREEN" ? (
-              <div className="flex items-center space-x-4">
-                <span className="w-5 h-5 rounded-full bg-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.7)] animate-pulse" />
-                <span className="text-6xl font-black font-mono tracking-tight text-emerald-400 drop-shadow-md">
-                  GREEN
-                </span>
-                <span className="text-3xl font-bold font-mono text-slate-200">
-                  {((greenIndicator?.probability || 0.5) * 100).toFixed(2)}%
-                </span>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center space-y-1">
-                <span className="text-3xl font-black font-mono tracking-tight text-slate-200">
-                  EQUILIBRIUM (NO SIGNAL)
-                </span>
-                <span className="text-xs font-mono text-slate-400">
-                  RED 50.00% / GREEN 50.00% — Zero Statistically Leading Direction
-                </span>
-              </div>
-            )}
+        {/* Central Leading Colour Showcase or Live Status Banner */}
+        {isNoLiveData ? (
+          <div className="p-8 rounded-2xl bg-slate-950/90 border border-slate-800 text-center space-y-4">
+            <div className="inline-flex p-3.5 rounded-xl bg-slate-800/80 text-slate-300">
+              <Radio className="w-8 h-8 text-slate-400" />
+            </div>
+            <div className="space-y-1">
+              <span className="text-xs font-mono uppercase tracking-widest text-slate-500 block font-semibold">
+                OPERATIONAL OBSERVATION STATUS
+              </span>
+              <h3 className="text-2xl font-black font-mono text-slate-100">
+                NO LIVE DATA — CONNECT AUTHORIZED WEB OBSERVER
+              </h3>
+            </div>
+            <p className="text-xs font-mono text-slate-400 max-w-xl mx-auto leading-relaxed">
+              Live probability estimation requires verified real-time round ingest from authorized 1xBet Color Prediction (Game #101345). Autonomous simulation has been permanently removed from production runtime per scientific integrity protocol.
+            </p>
+            <div className="p-3 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-slate-300 max-w-md mx-auto flex items-center justify-between">
+              <span>Target Origin: <span className="text-emerald-400">indian.1xbet.com / 1x-bet-indian.com</span></span>
+              <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">Game #101345</span>
+            </div>
+            <p className="text-[11px] font-mono text-slate-500">
+              Active prediction pick is suppressed. Theoretical Bayesian null baseline (50/50) displayed below.
+            </p>
           </div>
-        </div>
+        ) : isSourceUnverified ? (
+          <div className="p-8 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-center space-y-3">
+            <div className="inline-flex p-3 rounded-xl bg-amber-500/20 text-amber-300">
+              <ShieldAlert className="w-8 h-8 text-amber-400" />
+            </div>
+            <h3 className="text-xl font-black font-mono text-amber-200">
+              SOURCE NOT VERIFIED — ORIGIN MISMATCH
+            </h3>
+            <p className="text-xs font-mono text-slate-300 max-w-xl mx-auto leading-relaxed">
+              Observation event origin does not match authorized game domains (indian.1xbet.com, 1x-bet-indian.com). Prediction calculations suspended until domain verification is completed.
+            </p>
+            <span className="text-xs font-mono text-slate-400">
+              {roundState?.sync_error_details || "Host verification failed"}
+            </span>
+          </div>
+        ) : isInsufficientData ? (
+          <div className="p-8 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-center space-y-3">
+            <div className="inline-flex p-3 rounded-xl bg-amber-500/20 text-amber-300">
+              <Clock className="w-8 h-8 text-amber-400" />
+            </div>
+            <h3 className="text-xl font-black font-mono text-amber-200">
+              INSUFFICIENT LIVE OBSERVATIONS ({liveCount}/10 ROUNDS)
+            </h3>
+            <p className="text-xs font-mono text-slate-300 max-w-xl mx-auto leading-relaxed">
+              Minimum 10 verified live observations required before evaluating walk-forward models. Retaining theoretical Bayesian null baseline.
+            </p>
+          </div>
+        ) : (
+          <div className="p-8 rounded-2xl bg-slate-950/80 border border-slate-800/90 text-center space-y-3 relative overflow-hidden shadow-inner">
+            <span className="text-xs uppercase tracking-widest font-mono text-slate-500 block font-semibold">
+              ESTIMATED LEADING COLOUR
+            </span>
+
+            <div className="flex items-center justify-center">
+              {forecast.leading_estimate === "RED" ? (
+                <div className="flex items-center space-x-4">
+                  <span className="w-5 h-5 rounded-full bg-red-500 shadow-[0_0_20px_rgba(239,68,68,0.7)] animate-pulse" />
+                  <span className="text-6xl font-black font-mono tracking-tight text-red-400 drop-shadow-md">
+                    RED
+                  </span>
+                  <span className="text-3xl font-bold font-mono text-slate-200">
+                    {((redIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                  </span>
+                </div>
+              ) : forecast.leading_estimate === "GREEN" ? (
+                <div className="flex items-center space-x-4">
+                  <span className="w-5 h-5 rounded-full bg-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.7)] animate-pulse" />
+                  <span className="text-6xl font-black font-mono tracking-tight text-emerald-400 drop-shadow-md">
+                    GREEN
+                  </span>
+                  <span className="text-3xl font-bold font-mono text-slate-200">
+                    {((greenIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                  </span>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center space-y-1">
+                  <span className="text-3xl font-black font-mono tracking-tight text-slate-200">
+                    NO VALIDATED PREDICTIVE SIGNAL
+                  </span>
+                  <span className="text-xs font-mono text-slate-400">
+                    RED 50.00% / GREEN 50.00% — Zero Statistically Leading Direction (Null Baseline Retained)
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* 3 Prominent Colour Probability Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono">
@@ -455,20 +524,20 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-3xl font-black text-slate-100">
-                {((redIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                {isNoLiveData ? "50.00%" : `${((redIndicator?.probability || 0.5) * 100).toFixed(2)}%`}
               </span>
-              <span className="text-xs text-slate-500">Null: 50.00%</span>
+              <span className="text-xs text-slate-500">{isNoLiveData ? "Theoretical Baseline" : "Null: 50.00%"}</span>
             </div>
             <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-800">
               <div
                 className="bg-red-500 h-full rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(100, (redIndicator?.probability || 0.5) * 100)}%` }}
+                style={{ width: `${Math.min(100, (isNoLiveData ? 0.5 : (redIndicator?.probability || 0.5)) * 100)}%` }}
               />
             </div>
             <div className="text-[11px] text-slate-400 flex justify-between pt-1">
               <span>Digits [0, 2, 4, 6, 8]</span>
               <span className="text-slate-300">
-                95% CI: [{(redIndicator?.ci_lower || 0.45).toFixed(2)} - {(redIndicator?.ci_upper || 0.55).toFixed(2)}]
+                {isNoLiveData ? "Uniform 50.0%" : `95% CI: [${(redIndicator?.ci_lower || 0.45).toFixed(2)} - ${(redIndicator?.ci_upper || 0.55).toFixed(2)}]`}
               </span>
             </div>
           </div>
@@ -484,20 +553,20 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-3xl font-black text-slate-100">
-                {((greenIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                {isNoLiveData ? "50.00%" : `${((greenIndicator?.probability || 0.5) * 100).toFixed(2)}%`}
               </span>
-              <span className="text-xs text-slate-500">Null: 50.00%</span>
+              <span className="text-xs text-slate-500">{isNoLiveData ? "Theoretical Baseline" : "Null: 50.00%"}</span>
             </div>
             <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-800">
               <div
                 className="bg-emerald-500 h-full rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(100, (greenIndicator?.probability || 0.5) * 100)}%` }}
+                style={{ width: `${Math.min(100, (isNoLiveData ? 0.5 : (greenIndicator?.probability || 0.5)) * 100)}%` }}
               />
             </div>
             <div className="text-[11px] text-slate-400 flex justify-between pt-1">
               <span>Digits [1, 3, 5, 7, 9]</span>
               <span className="text-slate-300">
-                95% CI: [{(greenIndicator?.ci_lower || 0.45).toFixed(2)} - {(greenIndicator?.ci_upper || 0.55).toFixed(2)}]
+                {isNoLiveData ? "Uniform 50.0%" : `95% CI: [${(greenIndicator?.ci_lower || 0.45).toFixed(2)} - ${(greenIndicator?.ci_upper || 0.55).toFixed(2)}]`}
               </span>
             </div>
           </div>
@@ -513,23 +582,37 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-3xl font-black text-slate-100">
-                {((violetIndicator?.probability || 0.2) * 100).toFixed(2)}%
+                {isNoLiveData ? "20.00%" : `${((violetIndicator?.probability || 0.2) * 100).toFixed(2)}%`}
               </span>
-              <span className="text-xs text-slate-500">Null: 20.00%</span>
+              <span className="text-xs text-slate-500">{isNoLiveData ? "Theoretical Baseline" : "Null: 20.00%"}</span>
             </div>
             <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-800">
               <div
                 className="bg-purple-500 h-full rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(100, (violetIndicator?.probability || 0.2) * 100)}%` }}
+                style={{ width: `${Math.min(100, (isNoLiveData ? 0.2 : (violetIndicator?.probability || 0.2)) * 100)}%` }}
               />
             </div>
             <div className="text-[11px] text-slate-400 flex justify-between pt-1">
               <span>Digits [0, 5] (Secondary)</span>
               <span className="text-slate-300">
-                95% CI: [{(violetIndicator?.ci_lower || 0.15).toFixed(2)} - {(violetIndicator?.ci_upper || 0.25).toFixed(2)}]
+                {isNoLiveData ? "Uniform 20.0%" : `95% CI: [${(violetIndicator?.ci_lower || 0.15).toFixed(2)} - ${(violetIndicator?.ci_upper || 0.25).toFixed(2)}]`}
               </span>
             </div>
           </div>
+        </div>
+
+        {/* Overlapping Measure Space Banner */}
+        <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-mono text-slate-400 space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-slate-300 flex items-center gap-1.5">
+              <span>Overlapping Indicator Sum: 120.0%</span>
+              <span className="text-[10px] text-slate-500 font-normal">(Theoretical Baseline: 120.0%)</span>
+            </span>
+            <span className="text-[10px] text-cyan-400">Overlapping Measure Space</span>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Overlapping color probabilities sum to 120% because Violet is a secondary indicator occurring simultaneously with Red (on digit 0) and Green (on digit 5). Never normalize Red + Green + Violet to 100%.
+          </p>
         </div>
 
         {/* Metadata Footer Grid */}
