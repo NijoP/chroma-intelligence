@@ -11,7 +11,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { createPaperBet } from "../api";
-import { PaperBet, Round } from "../types";
+import { PaperBet, Round, GameRoundState } from "../types";
 
 interface LiveMonitorProps {
   countdown: number;
@@ -20,6 +20,7 @@ interface LiveMonitorProps {
   latestRound: Round | null;
   paperBets: PaperBet[];
   onBetPlaced: () => void;
+  roundState?: GameRoundState | null;
 }
 
 export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
@@ -29,6 +30,7 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
   latestRound,
   paperBets,
   onBetPlaced,
+  roundState,
 }) => {
   const [selectedTarget, setSelectedTarget] = useState<string>("GREEN");
   const [stake, setStake] = useState<number>(100);
@@ -127,7 +129,7 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
               <div>
                 <span className="text-xs font-mono text-slate-400 uppercase">Active Round ID</span>
                 <div className="text-xl font-bold font-mono text-slate-100 flex items-center space-x-2">
-                  <span>#{currentRoundId}</span>
+                  <span>#{roundState?.current_round_id || currentRoundId}</span>
                   <span
                     className={`px-2 py-0.5 rounded text-xs uppercase font-mono ${
                       isLocked
@@ -135,7 +137,18 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
                         : "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
                     }`}
                   >
-                    {phase}
+                    {roundState?.game_phase || phase}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] uppercase font-mono border ${
+                      roundState?.source_provenance === "LIVE_OBSERVED"
+                        ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                        : roundState?.source_provenance === "MANUAL_VERIFIED"
+                        ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/30"
+                        : "bg-purple-500/10 text-purple-400 border-purple-500/30"
+                    }`}
+                  >
+                    {roundState?.source_provenance || "SIMULATED_TEST"}
                   </span>
                 </div>
               </div>

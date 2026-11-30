@@ -10,23 +10,24 @@ use crate::{
     db::Database,
     fairness::verify_fairness,
     models::{
-        BrowserSyncRequest, ConnectionTelemetry, CreatePaperBetRequest, CreateRoundRequest,
-        DigitProb, EvidenceCapture, FairnessVerificationRequest, NextColourForecast,
-        ObservationStatus, ObservationSyncEvent, ObserveRoundRequest, PaperBet,
-        PredictionSnapshot, ResearchMemoryEntry, Round, SystemDiagnosticsPayload,
-        UpdateRoundRequest,
+        BrowserSyncRequest, CompareObserverRequest, ConnectionTelemetry, CreatePaperBetRequest,
+        CreateRoundRequest, DigitProb, EvidenceCapture, FairnessVerificationRequest, GameRoundState,
+        MultiObserverComparison, NextColourForecast, ObservationStatus, ObservationSyncEvent,
+        ObserveRoundRequest, PaperBet, PredictionSnapshot, ResearchMemoryEntry, Round,
+        SystemDiagnosticsPayload, UpdateRoundRequest, WsMessage,
     },
+    round_state::RoundStateService,
     stats::{compute_advanced_optimization, compute_next_colour_forecast, compute_stats, evaluate_models},
 };
 
 use std::sync::Arc;
 use tokio::sync::broadcast;
-use crate::models::WsMessage;
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: Database,
     pub broadcast_tx: Arc<broadcast::Sender<WsMessage>>,
+    pub round_state: RoundStateService,
 }
 
 #[derive(Deserialize)]
@@ -522,6 +523,11 @@ pub async fn health_handler() -> impl IntoResponse {
 
 // GET /api/forecast/next
 pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let r_state = state.round_state.get_state();
+    let target_round_id = r_state.current_round_id.clone();
+    let seconds_remaining = r_state.visible_countdown_seconds.unwrap_or(30);
+    let phase = r_state.game_phase.clone();
+
     let rounds = match state.db.get_rounds(300, 0, true) {
         Ok(r) => r,
         Err(e) => {
@@ -533,22 +539,19 @@ pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> 
         }
     };
 
-    let next_round_id = if let Some(last) = rounds.last() {
-        if let Ok(id_num) = last.round_id.parse::<i64>() {
-            format!("{}", id_num + 1)
-        } else {
-            format!("{}_next", last.round_id)
-        }
-    } else {
-        "2026112900001".to_string()
-    };
-
-    let forecast = compute_next_colour_forecast(
+    let mut forecast = compute_next_colour_forecast(
         &rounds,
-        &next_round_id,
-        25,
-        "BETTING_OPEN",
+        &target_round_id,
+        seconds_remaining,
+        &phase,
     );
+
+    // Enforce strict invariant: If a pending snapshot exists in ledger, forecast target MUST match
+    if let Ok(Some(snap)) = state.db.get_pending_prediction_for_round(&target_round_id) {
+        forecast.immutable_snapshot_token = snap.id;
+        forecast.leading_estimate = snap.leading_color;
+        forecast.leading_estimate_prob = snap.leading_prob;
+    }
 
     (StatusCode::OK, Json(forecast)).into_response()
 }
@@ -741,185 +744,84 @@ pub async fn browser_sync_handler(
     };
     let _ = state.db.insert_observation_event(&sync_event);
 
-    // 2. Update Connection Telemetry
-    let telemetry = ConnectionTelemetry {
-        connection_state: "CONNECTED".to_string(),
-        target_url: "https://indian.1xbet.com/en/slots/game/101345/color-prediction".to_string(),
-        active_source: "BROWSER_BRIDGE".to_string(),
-        last_event_ts: now,
-        measured_round_duration_secs: Some(30.0),
-        status_notes: format!("Active bridge: received {}", payload.event_name),
-        updated_at: now,
-    };
-    let _ = state.db.upsert_connection_telemetry(&telemetry);
-
-    // 3. Dispatch based on event
-    match payload.event_name.as_str() {
-        "ROUND_ANNOUNCED" | "COUNTDOWN_TICK" | "BETTING_LOCKED" => {
-            let seconds = payload.countdown.unwrap_or(30);
-            let phase = if seconds <= 5 { "BETTING_LOCKED" } else { "BETTING_OPEN" };
-
-            // Check if prediction snapshot already exists for this target round
-            let existing_pred = state.db.get_pending_prediction_for_round(&payload.round_id).unwrap_or(None);
-            if existing_pred.is_none() {
-                if let Ok(rounds) = state.db.get_rounds(100, 0, true) {
-                    let max_round_id = rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");
-                    let forecast = compute_next_colour_forecast(&rounds, &payload.round_id, seconds, phase);
-                    let snapshot = create_snapshot_from_forecast(&forecast, max_round_id);
-                    let _ = state.db.insert_prediction_snapshot(&snapshot);
-
-                    // Broadcast PREDICTION_FROZEN
-                    let msg = WsMessage {
-                        event_type: "PREDICTION_FROZEN".to_string(),
-                        payload: json!({
-                            "snapshot": snapshot,
-                            "forecast": forecast
-                        }),
-                        timestamp: now,
-                    };
-                    let _ = state.broadcast_tx.send(msg);
-                }
-            }
-
-            // Broadcast TICK_COUNTDOWN
-            let tick_msg = WsMessage {
-                event_type: "TICK_COUNTDOWN".to_string(),
-                payload: json!({
-                    "round_id": payload.round_id,
-                    "seconds_remaining": seconds,
-                    "phase": phase
-                }),
-                timestamp: now,
+    // 2. Delegate to Authoritative Round State Service
+    match state.round_state.handle_observation_event(&sync_event, &state.db, &state.broadcast_tx) {
+        Ok(r_state) => {
+            // Also update connection telemetry for backward-compatibility
+            let telemetry = ConnectionTelemetry {
+                connection_state: r_state.source_connection_status.clone(),
+                target_url: "https://indian.1xbet.com/en/slots/game/101345/color-prediction".to_string(),
+                active_source: "BROWSER_BRIDGE".to_string(),
+                last_event_ts: now,
+                measured_round_duration_secs: Some(30.0),
+                status_notes: format!("Active bridge: received {}", payload.event_name),
+                updated_at: now,
             };
-            let _ = state.broadcast_tx.send(tick_msg);
+            let _ = state.db.upsert_connection_telemetry(&telemetry);
 
-            (StatusCode::OK, Json(json!({ "status": "acknowledged", "event": payload.event_name }))).into_response()
+            (StatusCode::OK, Json(json!({ "status": "acknowledged", "round_state": r_state }))).into_response()
         }
-        "ROUND_SETTLED" | "RESULT_REVEALED" => {
-            if let Some(digit) = payload.digit {
-                let (primary, secondary, display) = match digit {
-                    0 => ("RED".to_string(), Some("VIOLET".to_string()), "RED+VIOLET".to_string()),
-                    5 => ("GREEN".to_string(), Some("VIOLET".to_string()), "GREEN+VIOLET".to_string()),
-                    1 | 3 | 7 | 9 => ("GREEN".to_string(), None, "GREEN".to_string()),
-                    _ => ("RED".to_string(), None, "RED".to_string()),
-                };
-
-                let round = Round {
-                    round_id: payload.round_id.clone(),
-                    game_profile_id: "DEFAULT_CP_V1".to_string(),
-                    digit: Some(digit),
-                    primary_color: primary.clone(),
-                    secondary_color: secondary.clone(),
-                    color_display: display.clone(),
-                    observation_ts: now,
-                    result_ts: Some(now),
-                    source_id: "live-browser-bridge".to_string(),
-                    evidence_ref: "browser-bridge-sync".to_string(),
-                    verification_status: "verified".to_string(),
-                    server_seed_hash: None,
-                    server_seed: None,
-                    client_seed: None,
-                    created_at: now,
-                };
-
-                let inserted = state.db.insert_round(&round, "Live Round Ingested via Browser Bridge", "BROWSER_BRIDGE").unwrap_or(false);
-
-                // Reconcile pending prediction snapshot
-                let pending_snap = state.db.get_pending_prediction_for_round(&payload.round_id).unwrap_or(None);
-                if let Some(snap) = pending_snap {
-                    let is_correct = snap.leading_color == primary || secondary.as_deref() == Some(&snap.leading_color);
-                    let outcome_str = if is_correct { "CORRECT" } else { "INCORRECT" };
-
-                    // Parse digit probabilities to compute exact Brier and Log Loss
-                    let digit_probs: Vec<DigitProb> = serde_json::from_str(&snap.digit_probabilities_json).unwrap_or_default();
-                    let (p_red, p_green) = if !digit_probs.is_empty() {
-                        let pr: f64 = digit_probs.iter().filter(|d| d.digit % 2 == 0).map(|d| d.probability).sum();
-                        let pg: f64 = digit_probs.iter().filter(|d| d.digit % 2 != 0).map(|d| d.probability).sum();
-                        (pr, pg)
-                    } else {
-                        (0.5, 0.5)
-                    };
-
-                    let ind_red = if primary == "RED" { 1.0 } else { 0.0 };
-                    let ind_green = if primary == "GREEN" { 1.0 } else { 0.0 };
-                    let brier = 0.5 * ((p_red - ind_red).powi(2) + (p_green - ind_green).powi(2));
-                    let p_actual = if primary == "RED" { p_red } else { p_green };
-                    let log_loss = -(p_actual.max(0.0001)).ln();
-
-                    let diagnosis = if is_correct {
-                        format!("Forecast leading estimate {} ({:.1}%) aligned with observed outcome {}.", snap.leading_color, snap.leading_prob * 100.0, display)
-                    } else {
-                        format!("Forecast leading estimate {} ({:.1}%) diverged from observed outcome {}. Dirichlet posterior updated.", snap.leading_color, snap.leading_prob * 100.0, display)
-                    };
-
-                    let _ = state.db.reconcile_and_settle_prediction(
-                        &payload.round_id,
-                        digit,
-                        &primary,
-                        outcome_str,
-                        brier,
-                        log_loss,
-                        &diagnosis,
-                    );
-
-                    // Add to research memory
-                    let memory_type = if is_correct { "SUCCESS_ANALYSIS" } else { "FAILURE_DIAGNOSIS" };
-                    let headline = format!("Round {} Forecast Settle: {} (Digit {}, {})", payload.round_id, outcome_str, digit, display);
-                    let memory = ResearchMemoryEntry {
-                        id: format!("MEM_{}_{}", payload.round_id, now),
-                        round_id: payload.round_id.clone(),
-                        memory_type: memory_type.to_string(),
-                        headline,
-                        detail_json: json!({
-                            "predicted_color": snap.leading_color,
-                            "predicted_prob": snap.leading_prob,
-                            "actual_digit": digit,
-                            "actual_color": primary,
-                            "secondary_color": secondary,
-                            "brier_loss": brier,
-                            "log_loss": log_loss,
-                            "diagnosis": diagnosis,
-                            "was_new_insert": inserted
-                        }).to_string(),
-                        brier_impact: Some(brier),
-                        timestamp: now,
-                    };
-                    let _ = state.db.insert_research_memory(&memory);
-
-                    // Broadcast SETTLED event
-                    let settle_msg = WsMessage {
-                        event_type: "PREDICTION_SETTLED".to_string(),
-                        payload: json!({
-                            "round_id": payload.round_id,
-                            "outcome": outcome_str,
-                            "brier_loss": brier,
-                            "log_loss": log_loss,
-                            "diagnosis": diagnosis,
-                            "memory": memory
-                        }),
-                        timestamp: now,
-                    };
-                    let _ = state.broadcast_tx.send(settle_msg);
-                }
-
-                // Broadcast ROUND_REVEAL
-                let round_msg = WsMessage {
-                    event_type: "ROUND_REVEAL".to_string(),
-                    payload: json!({
-                        "round": round,
-                        "phase": "ROUND_SETTLED"
-                    }),
-                    timestamp: now,
-                };
-                let _ = state.broadcast_tx.send(round_msg);
-
-                (StatusCode::OK, Json(json!({ "status": "settled", "round_id": payload.round_id, "digit": digit }))).into_response()
-            } else {
-                (StatusCode::BAD_REQUEST, Json(json!({ "error": "ROUND_SETTLED requires digit" }))).into_response()
-            }
-        }
-        _ => (StatusCode::OK, Json(json!({ "status": "recorded", "event": payload.event_name }))).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err })),
+        ).into_response(),
     }
+}
+
+// GET /api/round/state
+pub async fn get_round_state_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let r_state = state.round_state.get_state();
+    (StatusCode::OK, Json(r_state)).into_response()
+}
+
+// POST /api/observation/compare
+pub async fn compare_observer_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<CompareObserverRequest>,
+) -> impl IntoResponse {
+    let now = chrono::Utc::now().timestamp_millis();
+    let r_state = state.round_state.get_state();
+
+    let mobile_matches_dashboard = payload.mobile_round_id.as_deref() == Some(&r_state.current_round_id);
+    let desktop_matches_dashboard = payload.desktop_round_id.as_deref() == Some(&r_state.current_round_id);
+    let is_synced = mobile_matches_dashboard || desktop_matches_dashboard || (
+        payload.mobile_round_id.is_some() && payload.mobile_round_id == payload.desktop_round_id
+    );
+
+    let mut diagnostics = Vec::new();
+    if !mobile_matches_dashboard && payload.mobile_round_id.is_some() {
+        diagnostics.push(format!(
+            "Mobile round ID ({}) differs from dashboard ({})",
+            payload.mobile_round_id.as_deref().unwrap_or(""),
+            r_state.current_round_id
+        ));
+    }
+    if !desktop_matches_dashboard && payload.desktop_round_id.is_some() {
+        diagnostics.push(format!(
+            "Desktop round ID ({}) differs from dashboard ({})",
+            payload.desktop_round_id.as_deref().unwrap_or(""),
+            r_state.current_round_id
+        ));
+    }
+
+    let comparison = MultiObserverComparison {
+        mobile_observed_round_id: payload.mobile_round_id,
+        desktop_observed_round_id: payload.desktop_round_id,
+        dashboard_round_id: r_state.current_round_id,
+        mobile_countdown: payload.mobile_countdown,
+        desktop_countdown: payload.desktop_countdown,
+        dashboard_countdown: r_state.visible_countdown_seconds,
+        observed_result: payload.observed_result,
+        is_synchronized: is_synced,
+        mismatch_diagnostics: if diagnostics.is_empty() { None } else { Some(diagnostics.join("; ")) },
+        checked_at: now,
+    };
+
+    state.round_state.set_comparison(comparison.clone());
+
+    (StatusCode::OK, Json(comparison)).into_response()
 }
 
 // GET /api/diagnostics
@@ -927,23 +829,34 @@ pub async fn get_diagnostics_handler(
     State(state): State<AppState>,
 ) -> impl IntoResponse {
     let now = chrono::Utc::now().timestamp_millis();
-    let telemetry = state.db.get_latest_connection_telemetry().unwrap_or(None).unwrap_or(ConnectionTelemetry {
-        connection_state: "CONNECTED".to_string(),
-        target_url: "https://indian.1xbet.com/en/slots/game/101345/color-prediction".to_string(),
-        active_source: "LOCAL_SIMULATOR_TICKER".to_string(),
-        last_event_ts: now,
-        measured_round_duration_secs: Some(30.0),
-        status_notes: "Autonomous background loop operational".to_string(),
-        updated_at: now,
-    });
+    let r_state = state.round_state.get_state();
+    let latest_snap = state.db.get_latest_prediction_snapshot().unwrap_or(None);
 
-    let is_feed_stale = (now - telemetry.last_event_ts) > 60_000 && telemetry.active_source != "AUTONOMOUS_SIMULATOR" && telemetry.active_source != "LOCAL_SIMULATOR_TICKER";
+    let is_feed_stale = (now - r_state.observation_timestamp) > 60_000 && r_state.source_provenance != "SIMULATED_TEST";
+    let observation_age = ((now - r_state.observation_timestamp).max(0) as f64) / 1000.0;
 
-    // Auto-heal: If external browser bridge is idle, fall back to autonomous observation simulator
-    let (effective_source, effective_state) = if is_feed_stale {
-        ("AUTONOMOUS_SIMULATOR".to_string(), "CONNECTED".to_string())
+    let source_type_display = match r_state.source_provenance.as_str() {
+        "LIVE_OBSERVED" => "Live (1xBet Slot Bridge)".to_string(),
+        "MANUAL_VERIFIED" => "Manual (Verified Observation)".to_string(),
+        _ => "Simulator (Synthetic Autonomous Stream)".to_string(),
+    };
+
+    let round_consistency = if let Some(ref snap) = latest_snap {
+        if snap.target_round_id == r_state.current_round_id || snap.target_round_id == r_state.next_target_round_id {
+            "PASS".to_string()
+        } else {
+            "FAIL".to_string()
+        }
     } else {
-        (telemetry.active_source, telemetry.connection_state)
+        "PASS".to_string()
+    };
+
+    let source_freshness = if r_state.source_provenance == "SIMULATED_TEST" {
+        "SIMULATED".to_string()
+    } else if is_feed_stale {
+        "STALE".to_string()
+    } else {
+        "FRESH".to_string()
     };
 
     let total_rounds = state.db.get_total_rounds_count().unwrap_or(0);
@@ -953,16 +866,37 @@ pub async fn get_diagnostics_handler(
     let recent_memories = state.db.get_research_memories(20).unwrap_or_default();
 
     let mut data_integrity_alerts = Vec::new();
-    if total_rounds == 0 {
-        data_integrity_alerts.push("Ledger contains 0 rounds. Cold start state.".to_string());
+    if round_consistency == "FAIL" {
+        data_integrity_alerts.push(format!(
+            "Target Round Desynchronization: Forecast Snapshot target ({}) does not match Authoritative target ({})",
+            latest_snap.as_ref().map(|s| s.target_round_id.as_str()).unwrap_or("none"),
+            r_state.current_round_id
+        ));
+    }
+    if is_feed_stale {
+        data_integrity_alerts.push("Live observation feed is STALE (> 60s since last live observation).".to_string());
     }
 
+    let comparison = state.round_state.get_comparison();
+
     let payload = SystemDiagnosticsPayload {
-        connection_state: effective_state,
-        source_active: effective_source,
-        last_sync_time: if is_feed_stale { now } else { telemetry.last_event_ts },
-        is_feed_stale: false,
-        measured_round_duration_secs: telemetry.measured_round_duration_secs.unwrap_or(30.0),
+        connection_state: r_state.source_connection_status.clone(),
+        source_active: r_state.source_id.clone(),
+        source_type: source_type_display,
+        game_instance_id: r_state.game_instance_id.clone(),
+        current_round_id: r_state.current_round_id.clone(),
+        next_target_round_id: r_state.next_target_round_id.clone(),
+        snapshot_target_round_id: latest_snap.map(|s| s.target_round_id),
+        last_sync_time: r_state.observation_timestamp,
+        observation_age_secs: observation_age,
+        is_feed_stale,
+        actual_countdown_secs: r_state.visible_countdown_seconds,
+        live_monitor_countdown_secs: r_state.visible_countdown_seconds.unwrap_or(0),
+        next_colour_countdown_secs: r_state.visible_countdown_seconds.unwrap_or(0),
+        forecast_target_round_id: r_state.current_round_id.clone(),
+        round_consistency,
+        source_freshness,
+        measured_round_duration_secs: 30.0,
         total_rounds_in_db: total_rounds,
         total_prediction_snapshots: total_preds,
         pending_predictions_count: pending_preds,
@@ -971,6 +905,8 @@ pub async fn get_diagnostics_handler(
         recent_sync_events: recent_events,
         recent_memories,
         data_integrity_alerts,
+        observer_comparison: comparison,
+        round_state: r_state,
     };
 
     (StatusCode::OK, Json(payload)).into_response()

@@ -2,9 +2,12 @@ import {
   AdvancedOptimizationPayload,
   AuditEntry,
   BrowserSyncRequest,
+  CompareObserverRequest,
   EvidenceCapture,
   FairnessVerificationResult,
+  GameRoundState,
   ModelEvaluation,
+  MultiObserverComparison,
   NextColourForecast,
   ObservationStatus,
   PaperBet,
@@ -216,4 +219,20 @@ export async function fetchLatestPrediction(): Promise<PredictionSnapshot | null
   if (!res.ok) throw new Error(`Failed to fetch latest prediction: ${res.statusText}`);
   const data = await res.json();
   return data.snapshot || null;
+}
+
+export async function fetchRoundState(): Promise<GameRoundState> {
+  const res = await fetch(`${BASE_URL}/round/state`);
+  if (!res.ok) throw new Error(`Failed to fetch round state: ${res.statusText}`);
+  return res.json();
+}
+
+export async function compareObservers(req: CompareObserverRequest): Promise<MultiObserverComparison> {
+  const res = await fetch(`${BASE_URL}/observation/compare`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) throw new Error(`Failed to compare observers: ${res.statusText}`);
+  return res.json();
 }

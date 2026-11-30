@@ -669,8 +669,20 @@ pub struct BrowserSyncRequest {
 pub struct SystemDiagnosticsPayload {
     pub connection_state: String,
     pub source_active: String,
+    pub source_type: String, // "LIVE", "MANUAL", "SIMULATOR"
+    pub game_instance_id: String, // "101345"
+    pub current_round_id: String,
+    pub next_target_round_id: String,
+    pub snapshot_target_round_id: Option<String>,
     pub last_sync_time: i64,
+    pub observation_age_secs: f64,
     pub is_feed_stale: bool,
+    pub actual_countdown_secs: Option<i32>,
+    pub live_monitor_countdown_secs: i32,
+    pub next_colour_countdown_secs: i32,
+    pub forecast_target_round_id: String,
+    pub round_consistency: String, // "PASS" or "FAIL"
+    pub source_freshness: String,   // "FRESH", "STALE", "SIMULATED"
     pub measured_round_duration_secs: f64,
     pub total_rounds_in_db: usize,
     pub total_prediction_snapshots: usize,
@@ -680,4 +692,61 @@ pub struct SystemDiagnosticsPayload {
     pub recent_sync_events: Vec<ObservationSyncEvent>,
     pub recent_memories: Vec<ResearchMemoryEntry>,
     pub data_integrity_alerts: Vec<String>,
+    pub observer_comparison: Option<MultiObserverComparison>,
+    pub round_state: GameRoundState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoundResultSummary {
+    pub round_id: String,
+    pub digit: i32,
+    pub primary_color: String,
+    pub secondary_color: Option<String>,
+    pub color_display: String,
+    pub result_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameRoundState {
+    pub source_id: String,
+    pub game_instance_id: String, // e.g. "101345"
+    pub provider: String,         // e.g. "1xBet / In-House"
+    pub current_round_id: String,
+    pub next_target_round_id: String,
+    pub game_phase: String, // "BETTING_OPEN", "BETTING_LOCKED", "RESULT_REVEALING", "ROUND_SETTLED"
+    pub visible_countdown_seconds: Option<i32>,
+    pub countdown_semantics: String, // "BETTING_CLOSING_SECS", "RESULT_REVEAL_SECS", "NEXT_ROUND_INIT_SECS", "UNKNOWN"
+    pub forecast_decision_window_secs: Option<i32>,
+    pub observation_timestamp: i64,
+    pub deadline_monotonic_ms: Option<i64>,
+    pub last_verified_result: Option<RoundResultSummary>,
+    pub source_connection_status: String, // "OBSERVED_LIVE", "MANUAL_VERIFIED", "SIMULATED", "DISCONNECTED", "STALE_DATA"
+    pub source_provenance: String,        // "LIVE_OBSERVED", "MANUAL_VERIFIED", "SIMULATED_TEST"
+    pub data_freshness: String,           // "FRESH", "STALE", "SIMULATED"
+    pub sequence_number: i64,
+    pub synchronization_health: String,   // "SYNCHRONIZED", "TARGET_MISMATCH", "COUNTDOWN_DESYNC", "WAITING_FOR_SOURCE"
+    pub sync_error_details: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiObserverComparison {
+    pub mobile_observed_round_id: Option<String>,
+    pub desktop_observed_round_id: Option<String>,
+    pub dashboard_round_id: String,
+    pub mobile_countdown: Option<i32>,
+    pub desktop_countdown: Option<i32>,
+    pub dashboard_countdown: Option<i32>,
+    pub observed_result: Option<String>,
+    pub is_synchronized: bool,
+    pub mismatch_diagnostics: Option<String>,
+    pub checked_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompareObserverRequest {
+    pub mobile_round_id: Option<String>,
+    pub desktop_round_id: Option<String>,
+    pub mobile_countdown: Option<i32>,
+    pub desktop_countdown: Option<i32>,
+    pub observed_result: Option<String>,
 }

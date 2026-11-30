@@ -426,11 +426,75 @@ export interface ConnectionTelemetry {
   updated_at: number;
 }
 
+export interface RoundResultSummary {
+  round_id: string;
+  digit: number;
+  primary_color: string;
+  secondary_color: string | null;
+  color_display: string;
+  result_ts: number;
+}
+
+export interface GameRoundState {
+  source_id: string;
+  game_instance_id: string;
+  provider: string;
+  current_round_id: string;
+  next_target_round_id: string;
+  game_phase: string;
+  visible_countdown_seconds: number | null;
+  countdown_semantics: string;
+  forecast_decision_window_secs: number | null;
+  observation_timestamp: number;
+  deadline_monotonic_ms: number | null;
+  last_verified_result: RoundResultSummary | null;
+  source_connection_status: string;
+  source_provenance: string; // "LIVE_OBSERVED", "MANUAL_VERIFIED", "SIMULATED_TEST"
+  data_freshness: string;
+  sequence_number: number;
+  synchronization_health: string;
+  sync_error_details: string | null;
+}
+
+export interface MultiObserverComparison {
+  mobile_observed_round_id: string | null;
+  desktop_observed_round_id: string | null;
+  dashboard_round_id: string;
+  mobile_countdown: number | null;
+  desktop_countdown: number | null;
+  dashboard_countdown: number | null;
+  observed_result: string | null;
+  is_synchronized: boolean;
+  mismatch_diagnostics: string | null;
+  checked_at: number;
+}
+
+export interface CompareObserverRequest {
+  mobile_round_id?: string;
+  desktop_round_id?: string;
+  mobile_countdown?: number;
+  desktop_countdown?: number;
+  observed_result?: string;
+  client_ts?: number;
+}
+
 export interface SystemDiagnosticsPayload {
   connection_state: string;
   source_active: string;
+  source_type: string;
+  game_instance_id: string;
+  current_round_id: string;
+  next_target_round_id: string;
+  snapshot_target_round_id: string | null;
   last_sync_time: number;
+  observation_age_secs: number;
   is_feed_stale: boolean;
+  actual_countdown_secs: number | null;
+  live_monitor_countdown_secs: number;
+  next_colour_countdown_secs: number;
+  forecast_target_round_id: string;
+  round_consistency: string;
+  source_freshness: string;
   measured_round_duration_secs: number;
   total_rounds_in_db: number;
   total_prediction_snapshots: number;
@@ -440,6 +504,8 @@ export interface SystemDiagnosticsPayload {
   recent_sync_events: ObservationSyncEvent[];
   recent_memories: ResearchMemoryEntry[];
   data_integrity_alerts: string[];
+  observer_comparison: MultiObserverComparison | null;
+  round_state: GameRoundState;
 }
 
 export interface BrowserSyncRequest {

@@ -23,6 +23,7 @@ import {
 import {
   AdvancedOptimizationPayload,
   DigitProb,
+  GameRoundState,
   ModelAuditResult,
   NextColourForecast,
   ObservationStatus,
@@ -42,12 +43,14 @@ interface NextColourModuleProps {
   countdown: number;
   phase: string;
   currentRoundId: string;
+  roundState?: GameRoundState | null;
 }
 
 export const NextColourModule: React.FC<NextColourModuleProps> = ({
   countdown,
   phase,
   currentRoundId,
+  roundState,
 }) => {
   const [forecast, setForecast] = useState<NextColourForecast | null>(null);
   const [obsStatus, setObsStatus] = useState<ObservationStatus | null>(null);
@@ -165,7 +168,7 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
               <p className="text-xs text-slate-400">
                 Target Round:{" "}
                 <span className="font-mono font-semibold text-emerald-400">
-                  #{forecast.target_round_id}
+                  #{roundState?.current_round_id || forecast.target_round_id}
                 </span>{" "}
                 • {advancedData.feasibility_report.walk_forward_rounds} Out-of-Sample Test Rounds • 8 Candidate Models
               </p>
@@ -179,22 +182,43 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           <button
             onClick={() => setShowObsModal(true)}
             className={`flex items-center space-x-2 px-3 py-1.5 rounded-lg border text-xs font-mono transition-colors ${
-              diagnostics?.connection_state === "CONNECTED"
+              roundState?.source_provenance === "LIVE_OBSERVED"
                 ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20"
-                : diagnostics?.connection_state === "SYNCING"
+                : roundState?.source_provenance === "MANUAL_VERIFIED"
                 ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20"
-                : "bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20"
+                : roundState?.source_provenance === "SIMULATED_TEST"
+                ? "bg-purple-500/10 border-purple-500/30 text-purple-300 hover:bg-purple-500/20"
+                : diagnostics?.is_feed_stale
+                ? "bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20"
+                : "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
             }`}
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                diagnostics?.connection_state === "CONNECTED"
+                roundState?.source_provenance === "LIVE_OBSERVED"
                   ? "bg-emerald-400 animate-pulse"
-                  : "bg-amber-400 animate-pulse"
+                  : roundState?.source_provenance === "MANUAL_VERIFIED"
+                  ? "bg-cyan-400 animate-pulse"
+                  : roundState?.source_provenance === "SIMULATED_TEST"
+                  ? "bg-purple-400"
+                  : diagnostics?.is_feed_stale
+                  ? "bg-amber-400 animate-pulse"
+                  : "bg-slate-400"
               }`}
             />
             <span>
-              SOURCE: {diagnostics ? `${diagnostics.connection_state} (${diagnostics.source_active})` : "SESSION TOKEN BOUNDARY"}
+              SOURCE:{" "}
+              {roundState?.source_provenance === "LIVE_OBSERVED"
+                ? "OBSERVED LIVE (1XBET BRIDGE)"
+                : roundState?.source_provenance === "MANUAL_VERIFIED"
+                ? "MANUAL VERIFIED"
+                : roundState?.source_provenance === "SIMULATED_TEST"
+                ? "SIMULATED STREAM (TEST)"
+                : diagnostics?.is_feed_stale
+                ? "STALE DATA (RECONNECTING)"
+                : diagnostics?.connection_state
+                ? `${diagnostics.connection_state} (${diagnostics.source_active})`
+                : "SESSION TOKEN BOUNDARY"}
             </span>
             <Info className="w-3.5 h-3.5 ml-1 opacity-80" />
           </button>
@@ -223,13 +247,41 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
               <span className="text-[10px] uppercase block tracking-wider font-sans opacity-70">
                 {isLocked ? "PREDICTION FROZEN" : "FORECAST WINDOW"}
               </span>
-              <span className="text-base font-bold">
-                {countdown}s remaining
-              </span>
+              <div className="flex items-baseline space-x-2">
+                <span className="text-base font-bold">
+                  {roundState?.visible_countdown_seconds ?? countdown}s
+                </span>
+                <span className="text-[10px] opacity-75">
+                  ({roundState?.forecast_decision_window_secs !== undefined ? `Decision: ${roundState.forecast_decision_window_secs}s` : "Cutoff: T-5s"})
+                </span>
+              </div>
             </div>
           </div>
         </div>
       </div>
+
+      {/* Target Round & Snapshot Consistency Check Banner */}
+      {((latestSnapshot && forecast && (latestSnapshot.target_round_id !== forecast.target_round_id || latestSnapshot.leading_color !== forecast.leading_estimate)) || roundState?.synchronization_health === "TARGET_MISMATCH") && (
+        <div className="bg-rose-500/15 border border-rose-500/40 rounded-xl p-4 flex items-start space-x-3 text-rose-300 text-xs font-mono">
+          <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <span className="font-bold text-rose-200 uppercase tracking-wider block">
+              CRITICAL SYNCHRONIZATION ALERT: TARGET ROUND / SNAPSHOT MISMATCH
+            </span>
+            <p className="text-slate-300">
+              Authoritative Round: <span className="text-rose-300 font-bold">#{roundState?.current_round_id || forecast.target_round_id}</span> | 
+              Forecast Target: <span className="text-rose-300 font-bold">#{forecast.target_round_id}</span> | 
+              Frozen Snapshot Target: <span className="text-rose-300 font-bold">#{latestSnapshot?.target_round_id || "N/A"}</span>
+              {latestSnapshot && latestSnapshot.leading_color !== forecast.leading_estimate && (
+                <span> — Pick Divergence: Forecast={forecast.leading_estimate} vs Snapshot={latestSnapshot.leading_color}</span>
+              )}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              Strict Invariant Enforced: The authoritative target round and immutable snapshot are locked. Any un-reconciled prediction is invalidated until next authoritative round transition.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Observation Modal */}
       {showObsModal && obsStatus && (

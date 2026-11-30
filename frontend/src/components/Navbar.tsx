@@ -14,13 +14,14 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { ModuleTab } from "../types";
+import { GameRoundState, ModuleTab } from "../types";
 
 interface NavbarProps {
   activeTab: ModuleTab;
   setActiveTab: (tab: ModuleTab) => void;
   wsConnected: boolean;
   totalRounds: number;
+  roundState?: GameRoundState | null;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -28,6 +29,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   setActiveTab,
   wsConnected,
   totalRounds,
+  roundState,
 }) => {
   const navItems: { id: ModuleTab; label: string; icon: React.ReactNode; letter: string }[] = [
     { id: "overview", label: "Overview", icon: <Activity className="w-4 h-4" />, letter: "A" },
@@ -82,15 +84,37 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             </div>
 
-            {/* WebSocket status */}
+            {/* Provenance-Aware Source Status */}
             <div className="flex items-center space-x-2 text-xs font-mono px-2.5 py-1 rounded bg-slate-900 border border-slate-800">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  wsConnected ? "bg-emerald-400 animate-pulse" : "bg-red-500"
+                  !wsConnected
+                    ? "bg-red-500"
+                    : roundState?.source_provenance === "LIVE_OBSERVED"
+                    ? "bg-emerald-400 animate-pulse"
+                    : roundState?.source_provenance === "MANUAL_VERIFIED"
+                    ? "bg-cyan-400"
+                    : "bg-purple-400"
                 }`}
               />
-              <span className={wsConnected ? "text-emerald-400" : "text-red-400"}>
-                {wsConnected ? "LIVE FEED" : "WS RECONNECTING"}
+              <span
+                className={
+                  !wsConnected
+                    ? "text-red-400"
+                    : roundState?.source_provenance === "LIVE_OBSERVED"
+                    ? "text-emerald-400 font-bold"
+                    : roundState?.source_provenance === "MANUAL_VERIFIED"
+                    ? "text-cyan-400 font-bold"
+                    : "text-purple-300 font-bold"
+                }
+              >
+                {!wsConnected
+                  ? "WS RECONNECTING"
+                  : roundState?.source_provenance === "LIVE_OBSERVED"
+                  ? "OBSERVED LIVE"
+                  : roundState?.source_provenance === "MANUAL_VERIFIED"
+                  ? "MANUAL OBSERVED"
+                  : "SIMULATED STREAM"}
               </span>
             </div>
           </div>

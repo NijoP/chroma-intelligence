@@ -4,6 +4,7 @@ import {
   fetchEvidence,
   fetchModels,
   fetchPaperBets,
+  fetchRoundState,
   fetchRounds,
   fetchStats,
 } from "./api";
@@ -23,6 +24,7 @@ import { SystemDiagnosticsModule } from "./components/SystemDiagnosticsModule";
 import {
   AuditEntry,
   EvidenceCapture,
+  GameRoundState,
   ModelEvaluation,
   ModuleTab,
   PaperBet,
@@ -38,6 +40,7 @@ export const App: React.FC = () => {
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [evidenceList, setEvidenceList] = useState<EvidenceCapture[]>([]);
   const [paperBets, setPaperBets] = useState<PaperBet[]>([]);
+  const [roundState, setRoundState] = useState<GameRoundState | null>(null);
 
   // WebSocket Live Monitor State
   const [wsConnected, setWsConnected] = useState(false);
@@ -48,7 +51,7 @@ export const App: React.FC = () => {
 
   const loadData = async () => {
     try {
-      const [roundsData, statsData, modelsData, auditData, evData, betsData] =
+      const [roundsData, statsData, modelsData, auditData, evData, betsData, rStateData] =
         await Promise.all([
           fetchRounds(200, 0, false),
           fetchStats(),
@@ -56,6 +59,7 @@ export const App: React.FC = () => {
           fetchAuditLog(),
           fetchEvidence(),
           fetchPaperBets(),
+          fetchRoundState().catch(() => null),
         ]);
 
       setRounds(roundsData);
@@ -64,12 +68,13 @@ export const App: React.FC = () => {
       setAuditEntries(auditData);
       setEvidenceList(evData);
       setPaperBets(betsData);
-
-      if (roundsData.length > 0) {
-        const lastId = Number(roundsData[0].round_id);
-        if (!isNaN(lastId)) {
-          setCurrentRoundId(String(lastId + 1));
+      if (rStateData) {
+        setRoundState(rStateData);
+        if (rStateData.visible_countdown_seconds !== null && rStateData.visible_countdown_seconds !== undefined) {
+          setCountdown(rStateData.visible_countdown_seconds);
         }
+        setPhase(rStateData.game_phase);
+        setCurrentRoundId(rStateData.current_round_id);
       }
     } catch (err) {
       console.error("Error loading application state:", err);
@@ -103,7 +108,16 @@ export const App: React.FC = () => {
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
-          if (msg.event_type === "TICK_COUNTDOWN") {
+          if (msg.event_type === "ROUND_STATE_UPDATE") {
+            setRoundState(msg.payload);
+            if (msg.payload.visible_countdown_seconds !== null && msg.payload.visible_countdown_seconds !== undefined) {
+              setCountdown(msg.payload.visible_countdown_seconds);
+            }
+            setPhase(msg.payload.game_phase);
+            if (msg.payload.current_round_id) {
+              setCurrentRoundId(msg.payload.current_round_id);
+            }
+          } else if (msg.event_type === "TICK_COUNTDOWN") {
             setCountdown(msg.payload.seconds_remaining);
             setPhase(msg.payload.phase);
             if (msg.payload.round_id) {
@@ -112,7 +126,6 @@ export const App: React.FC = () => {
           } else if (msg.event_type === "ROUND_REVEAL") {
             setPhase("ROUND_SETTLED");
             setCountdown(0);
-            // Refresh data on settlement
             loadData();
           }
         } catch (e) {
@@ -176,6 +189,7 @@ export const App: React.FC = () => {
         setActiveTab={setActiveTab}
         wsConnected={wsConnected}
         totalRounds={rounds.length}
+        roundState={roundState}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -189,26 +203,28 @@ export const App: React.FC = () => {
 
         {activeTab === "live" && (
           <LiveMonitorModule
-            countdown={countdown}
-            phase={phase}
-            currentRoundId={currentRoundId}
+            countdown={roundState?.visible_countdown_seconds ?? countdown}
+            phase={roundState?.game_phase ?? phase}
+            currentRoundId={roundState?.current_round_id ?? currentRoundId}
             latestRound={rounds[0] || null}
             paperBets={paperBets}
             onBetPlaced={loadData}
+            roundState={roundState}
           />
         )}
 
         {activeTab === "forecast" && (
           <NextColourModule
-            countdown={countdown}
-            phase={phase}
-            currentRoundId={currentRoundId}
+            countdown={roundState?.visible_countdown_seconds ?? countdown}
+            phase={roundState?.game_phase ?? phase}
+            currentRoundId={roundState?.current_round_id ?? currentRoundId}
+            roundState={roundState}
           />
         )}
 
         {activeTab === "memory" && <IntelligenceMemoryModule />}
 
-        {activeTab === "diagnostics" && <SystemDiagnosticsModule />}
+        {activeTab === "diagnostics" && <SystemDiagnosticsModule roundState={roundState} />}
 
         {activeTab === "history" && (
           <HistoricalModule rounds={rounds} onRoundUpdated={loadData} />
