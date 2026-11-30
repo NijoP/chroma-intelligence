@@ -49,7 +49,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         2026112900001
     };
 
-    let round_state_service = RoundStateService::new(initial_round_id.to_string());
+    let latest_rounds = db.get_rounds(1, 0, false).unwrap_or_default();
+    let initial_last_result = latest_rounds.first().map(|r| models::RoundResultSummary {
+        round_id: r.round_id.clone(),
+        digit: r.digit.unwrap_or(0),
+        primary_color: r.primary_color.clone(),
+        secondary_color: r.secondary_color.clone(),
+        color_display: r.color_display.clone(),
+        result_ts: r.result_ts.unwrap_or(r.observation_ts),
+    });
+
+    let round_state_service = RoundStateService::new(initial_round_id.to_string(), initial_last_result);
 
     let app_state = AppState {
         db: db.clone(),

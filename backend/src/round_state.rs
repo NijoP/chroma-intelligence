@@ -17,7 +17,7 @@ pub struct RoundStateService {
 }
 
 impl RoundStateService {
-    pub fn new(initial_round_id: String) -> Self {
+    pub fn new(initial_round_id: String, initial_last_result: Option<RoundResultSummary>) -> Self {
         let now = chrono::Utc::now().timestamp_millis();
         let next_id = if let Ok(num) = initial_round_id.parse::<i64>() {
             format!("{}", num + 1)
@@ -34,10 +34,10 @@ impl RoundStateService {
             game_phase: "BETTING_OPEN".to_string(),
             visible_countdown_seconds: Some(10),
             countdown_semantics: "BETTING_CLOSING_SECS".to_string(),
-            forecast_decision_window_secs: Some(7),
+            forecast_decision_window_secs: Some(6),
             observation_timestamp: now,
             deadline_monotonic_ms: Some(now + 10_000),
-            last_verified_result: None,
+            last_verified_result: initial_last_result,
             source_connection_status: "SIMULATED".to_string(),
             source_provenance: "SIMULATED_TEST".to_string(),
             data_freshness: "SIMULATED".to_string(),
@@ -402,7 +402,7 @@ mod tests {
     fn setup_test_env() -> (RoundStateService, Database, broadcast::Sender<WsMessage>) {
         let db = Database::new(":memory:").expect("Failed to initialize test DB");
         let (tx, _) = broadcast::channel(50);
-        let service = RoundStateService::new("2026112900500".to_string());
+        let service = RoundStateService::new("2026112900500".to_string(), None);
         (service, db, tx)
     }
 
