@@ -32,11 +32,11 @@ impl RoundStateService {
             current_round_id: initial_round_id,
             next_target_round_id: next_id,
             game_phase: "BETTING_OPEN".to_string(),
-            visible_countdown_seconds: Some(30),
+            visible_countdown_seconds: Some(10),
             countdown_semantics: "BETTING_CLOSING_SECS".to_string(),
-            forecast_decision_window_secs: Some(25),
+            forecast_decision_window_secs: Some(7),
             observation_timestamp: now,
-            deadline_monotonic_ms: Some(now + 30_000),
+            deadline_monotonic_ms: Some(now + 10_000),
             last_verified_result: None,
             source_connection_status: "SIMULATED".to_string(),
             source_provenance: "SIMULATED_TEST".to_string(),
@@ -72,6 +72,25 @@ impl RoundStateService {
         let mut state = self.state.lock().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
 
+        // Staleness watchdog check: If source is live observation but no event received > 35s, flag stale & stop extrapolation
+        if state.source_provenance == "LIVE_OBSERVED" && (now - state.observation_timestamp) > 35_000 {
+            state.data_freshness = "STALE".to_string();
+            state.source_connection_status = "STALE_DATA".to_string();
+            state.synchronization_health = "FEED_STALE".to_string();
+            state.sync_error_details = Some("No live observation frame received in >35s. Live countdown extrapolation halted.".to_string());
+            state.visible_countdown_seconds = None;
+            state.forecast_decision_window_secs = None;
+            state.sequence_number += 1;
+
+            let msg = WsMessage {
+                event_type: "ROUND_STATE_UPDATE".to_string(),
+                payload: serde_json::to_value(&*state).unwrap_or_default(),
+                timestamp: now,
+            };
+            let _ = broadcast_tx.send(msg);
+            return state.clone();
+        }
+
         // Calculate remaining seconds using monotonic deadline if available
         let remaining = if let Some(deadline) = state.deadline_monotonic_ms {
             let diff_ms = deadline - now;
@@ -85,9 +104,9 @@ impl RoundStateService {
         };
 
         state.visible_countdown_seconds = Some(remaining);
-        state.forecast_decision_window_secs = Some(remaining.saturating_sub(5));
+        state.forecast_decision_window_secs = Some((remaining - 4).max(0));
 
-        if remaining <= 5 && remaining > 0 {
+        if remaining <= 4 && remaining > 0 {
             state.game_phase = "BETTING_LOCKED".to_string();
             state.countdown_semantics = "BETTING_LOCKED_SECS".to_string();
         } else if remaining == 0 {
@@ -147,7 +166,7 @@ impl RoundStateService {
 
         match event.event_name.as_str() {
             "ROUND_ANNOUNCED" | "COUNTDOWN_TICK" => {
-                let seconds = event.observed_countdown.unwrap_or(30);
+                let seconds = event.observed_countdown.unwrap_or(10);
                 state.current_round_id = event.round_id.clone();
 
                 // Compute exact next target round
@@ -160,9 +179,9 @@ impl RoundStateService {
 
                 state.visible_countdown_seconds = Some(seconds);
                 state.deadline_monotonic_ms = Some(now + (seconds as i64 * 1000));
-                state.forecast_decision_window_secs = Some(seconds.saturating_sub(5));
+                state.forecast_decision_window_secs = Some((seconds - 4).max(0));
 
-                if seconds <= 5 {
+                if seconds <= 4 {
                     state.game_phase = "BETTING_LOCKED".to_string();
                     state.countdown_semantics = "BETTING_LOCKED_SECS".to_string();
                 } else {

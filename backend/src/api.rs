@@ -596,11 +596,11 @@ pub async fn get_observation_status_handler(State(state): State<AppState>) -> im
 
     let status = ObservationStatus {
         connection_state: "OBSERVATION_UNAVAILABLE".to_string(),
-        target_url: "https://indian.1xbet.com/en/slots/game/101345/color-prediction".to_string(),
+        target_url: "https://1x-bet-indian.com/en/slots/game/101345/color-prediction (canonical: indian.1xbet.com)".to_string(),
         game_id: "101345".to_string(),
         game_name: "Color Prediction".to_string(),
         provider: "1xBet In-House / Slot Engine".to_string(),
-        auth_boundary_note: "Direct CDP headless observation halted at session token authentication boundary. Public guest page returns unauthenticated Vue 3 host (__V3_HOST_APP__); game iframe requires session token handshake. Zero real bets and credential abstinence respected per engineering directive.".to_string(),
+        auth_boundary_note: "Direct CDP headless observation halted at session token authentication boundary. Public guest page returns unauthenticated Vue 3 host (__V3_HOST_APP__); game iframe requires session token handshake. Zero real bets and credential abstinence respected per engineering directive. User-operated browser bridge adapter provided for authorized observation.".to_string(),
         last_observation_ts: last_round.map(|r| r.observation_ts).unwrap_or(now),
         total_rounds_ingested: total_count,
         last_round_id: last_round.map(|r| r.round_id.clone()),

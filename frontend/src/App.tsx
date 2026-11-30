@@ -219,6 +219,7 @@ export const App: React.FC = () => {
             phase={roundState?.game_phase ?? phase}
             currentRoundId={roundState?.current_round_id ?? currentRoundId}
             roundState={roundState}
+            setActiveTab={setActiveTab}
           />
         )}
 

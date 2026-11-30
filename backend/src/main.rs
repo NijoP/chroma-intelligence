@@ -86,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let _ = worker_round_state.handle_observation_event(&sync_evt, &worker_db, &worker_tx);
 
-                // Prepare next synthetic 30s countdown window
+                // Prepare next synthetic 10s countdown window
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let next_st = worker_round_state.get_state();
                 let announce_evt = ObservationSyncEvent {
@@ -94,7 +94,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     source_type: "SYNTHETIC_TEST".to_string(),
                     event_name: "ROUND_ANNOUNCED".to_string(),
                     round_id: next_st.current_round_id.clone(),
-                    observed_countdown: Some(30),
+                    observed_countdown: Some(10),
                     observed_digit: None,
                     observed_color: None,
                     raw_payload_json: None,

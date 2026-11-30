@@ -105,13 +105,14 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
   };
 
   const bridgeSnippet = `// ==========================================
-// CHROMA INTELLIGENCE 2.0: BROWSER BRIDGE ADAPTER
-// Paste in Chrome DevTools Console on:
-// https://indian.1xbet.com/en/slots/game/101345/color-prediction
+// CHROMA INTELLIGENCE 2.0: AUTHORIZED LIVE BROWSER BRIDGE
+// Supported Origins:
+//  - https://1x-bet-indian.com/en/slots/game/101345/color-prediction
+//  - https://indian.1xbet.com/en/slots/game/101345/color-prediction
 // ==========================================
 (function() {
   const CHROMA_ENDPOINT = "http://localhost:3001/api/observation/sync";
-  console.log("%c[CHROMA BRIDGE] Initializing authorized observation hook...", "color: #a855f7; font-weight: bold;");
+  console.log("%c[CHROMA BRIDGE] Initializing authorized observation hook on origin: " + window.location.origin, "color: #a855f7; font-weight: bold;");
 
   function sendChromaEvent(eventName, payload) {
     fetch(CHROMA_ENDPOINT, {
@@ -119,30 +120,46 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         event_name: eventName,
-        round_id: payload.round_id || "LIVE_OBSERVED",
-        countdown: payload.countdown,
-        digit: payload.digit,
-        color: payload.color,
-        raw_data: payload,
+        round_id: String(payload.round_id || payload.period || "LIVE_OBSERVED"),
+        countdown: typeof payload.countdown === "number" ? payload.countdown : undefined,
+        digit: payload.digit !== undefined && payload.digit !== null ? Number(payload.digit) : undefined,
+        color: payload.color || undefined,
+        raw_data: {
+          ...payload,
+          game_id: "101345",
+          provider: "1xBet Color Prediction",
+          origin: window.location.origin,
+          href: window.location.href
+        },
         client_ts: Date.now()
       })
-    }).catch(err => console.debug("[Chroma Bridge] Sync non-critical note:", err.message));
+    }).catch(err => console.debug("[Chroma Bridge] Sync note:", err.message));
   }
 
-  // Hook into WebSocket / Network responses or DOM mutations
+  // 1. Hook into WebSocket network communication
   const originalSend = WebSocket.prototype.send;
   WebSocket.prototype.send = function(...args) {
     if (this && !this._chromaHooked) {
       this._chromaHooked = true;
       this.addEventListener("message", function(event) {
         try {
-          const data = JSON.parse(event.data);
-          if (data && (data.roundId || data.period || data.digit !== undefined)) {
-            sendChromaEvent("ROUND_SETTLED", {
-              round_id: String(data.roundId || data.period),
-              digit: data.digit !== undefined ? Number(data.digit) : undefined,
-              color: data.color
-            });
+          const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+          if (data) {
+            // Settle / Result frame
+            if (data.roundId || data.period || (data.digit !== undefined && data.digit !== null)) {
+              sendChromaEvent("ROUND_SETTLED", {
+                round_id: data.roundId || data.period,
+                digit: data.digit,
+                color: data.color || (data.digit % 2 === 0 ? "RED" : "GREEN")
+              });
+            }
+            // Countdown / Round Announce frame (~10s)
+            if (data.countdown !== undefined || data.secondsRemaining !== undefined || data.timer !== undefined) {
+              sendChromaEvent("COUNTDOWN_TICK", {
+                round_id: data.roundId || data.period,
+                countdown: Number(data.countdown || data.secondsRemaining || data.timer)
+              });
+            }
           }
         } catch(e) {}
       });
@@ -150,7 +167,31 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
     return originalSend.apply(this, args);
   };
 
-  console.log("%c[CHROMA BRIDGE] Active! Streaming verified events to Chroma localhost:3001", "color: #10b981; font-weight: bold;");
+  // 2. DOM Mutation Observer fallback for visible countdown and result
+  let lastKnownRound = "";
+  let lastCountdown = -1;
+  const domTimer = setInterval(() => {
+    try {
+      // Search for visible round ID in DOM
+      const roundEl = document.querySelector('[class*="round" i], [class*="period" i], [class*="issue" i]');
+      const countdownEl = document.querySelector('[class*="countdown" i], [class*="timer" i], [class*="time" i]');
+      const resultEl = document.querySelector('[class*="result" i], [class*="digit" i], [class*="history" i]');
+
+      if (countdownEl) {
+        const text = countdownEl.textContent.trim();
+        const secs = parseInt(text, 10);
+        if (!isNaN(secs) && secs >= 0 && secs <= 15 && secs !== lastCountdown) {
+          lastCountdown = secs;
+          sendChromaEvent("COUNTDOWN_TICK", {
+            round_id: roundEl ? roundEl.textContent.replace(/[^0-9]/g, "") : undefined,
+            countdown: secs
+          });
+        }
+      }
+    } catch(e) {}
+  }, 1000);
+
+  console.log("%c[CHROMA BRIDGE] Active! Streaming verified 10s countdown & round events to Chroma local terminal.", "color: #10b981; font-weight: bold;");
 })();`;
 
   const copyToClipboard = () => {

@@ -71,7 +71,7 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs font-mono">
           <div
             className={`p-2.5 rounded border ${
-              phase === "BETTING_OPEN" && countdown > 25
+              phase === "BETTING_OPEN" && countdown > 8
                 ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-400"
                 : "bg-slate-950 border-slate-800 text-slate-500"
             }`}
@@ -88,7 +88,7 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
             }`}
           >
             <div className="font-bold">2. OPEN</div>
-            <div className="text-[10px] text-slate-400">Window T-30s</div>
+            <div className="text-[10px] text-slate-400">Window T-10s</div>
           </div>
 
           <div
@@ -99,7 +99,7 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
             }`}
           >
             <div className="font-bold">3. LOCKED</div>
-            <div className="text-[10px] text-slate-400">Cutoff T-5s</div>
+            <div className="text-[10px] text-slate-400">Cutoff T-4s</div>
           </div>
 
           <div
@@ -182,11 +182,11 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
                     stroke="currentColor"
                     strokeWidth="8"
                     className={`transition-all duration-1000 ${
-                      countdown <= 5 ? "text-amber-500" : "text-emerald-500"
+                      countdown <= 4 ? "text-amber-500" : "text-emerald-500"
                     }`}
                     fill="transparent"
                     strokeDasharray={452.39}
-                    strokeDashoffset={452.39 * (1 - countdown / 30)}
+                    strokeDashoffset={452.39 * (1 - Math.min(1, Math.max(0, countdown / 10)))}
                     strokeLinecap="round"
                   />
                 </svg>
@@ -198,7 +198,7 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
                   </span>
                   <span
                     className={`text-[10px] font-mono tracking-wider uppercase font-semibold ${
-                      countdown <= 5 ? "text-amber-400" : "text-emerald-400"
+                      countdown <= 4 ? "text-amber-400" : "text-emerald-400"
                     }`}
                   >
                     {isLocked ? "CUTOFF SEALED" : "OBSERVING"}
