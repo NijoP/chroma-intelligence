@@ -241,6 +241,32 @@ export interface NextColourForecast {
   cumulative_log_loss: number;
   sample_size_evaluated: number;
   immutable_snapshot_token: string;
+  baseline_retained: boolean;
+  cognitive_bias?: CognitiveBiasReport;
+  evidence_explanation?: EvidenceExplanation;
+}
+
+export interface CognitiveBiasReport {
+  gambler_fallacy_detected: boolean;
+  gambler_fallacy_details: string;
+  hot_hand_detected: boolean;
+  hot_hand_details: string;
+  recency_bias_score: number;
+  recency_bias_details: string;
+  clustering_illusion_warning: string | null;
+  overall_bias_risk: "LOW" | "ELEVATED" | "HIGH";
+}
+
+export interface EvidenceExplanation {
+  why_red: string;
+  why_green: string;
+  why_equilibrium: string;
+  why_estimate_changed: string;
+  why_degraded: string;
+  why_waiting: string;
+  missing_evidence: string[];
+  selected_model_rationale: string;
+  mathematical_baseline_retained: boolean;
 }
 
 export interface ObservationStatus {

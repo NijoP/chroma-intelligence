@@ -1,7 +1,9 @@
 mod api;
+mod cognitive_bias;
 mod db;
 mod fairness;
 mod game_rules;
+mod intelligence_orchestrator;
 mod models;
 mod round_state;
 mod stats;

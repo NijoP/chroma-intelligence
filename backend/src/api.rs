@@ -525,7 +525,7 @@ pub async fn health_handler() -> impl IntoResponse {
 pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> impl IntoResponse {
     let r_state = state.round_state.get_state();
     let target_round_id = r_state.current_round_id.clone();
-    let seconds_remaining = r_state.visible_countdown_seconds.unwrap_or(30);
+    let seconds_remaining = r_state.visible_countdown_seconds.unwrap_or(10);
     let phase = r_state.game_phase.clone();
 
     let rounds = match state.db.get_rounds(300, 0, true) {
@@ -539,19 +539,13 @@ pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> 
         }
     };
 
-    let mut forecast = compute_next_colour_forecast(
+    let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_forecast(
         &rounds,
         &target_round_id,
         seconds_remaining,
         &phase,
+        Some(&state.db),
     );
-
-    // Enforce strict invariant: If a pending snapshot exists in ledger, forecast target MUST match
-    if let Ok(Some(snap)) = state.db.get_pending_prediction_for_round(&target_round_id) {
-        forecast.immutable_snapshot_token = snap.id;
-        forecast.leading_estimate = snap.leading_color;
-        forecast.leading_estimate_prob = snap.leading_prob;
-    }
 
     (StatusCode::OK, Json(forecast)).into_response()
 }

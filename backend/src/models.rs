@@ -450,6 +450,34 @@ pub struct NextColourForecast {
     pub cumulative_log_loss: f64,
     pub sample_size_evaluated: usize,
     pub immutable_snapshot_token: String,
+    pub baseline_retained: bool,
+    pub cognitive_bias: Option<CognitiveBiasReport>,
+    pub evidence_explanation: Option<EvidenceExplanation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CognitiveBiasReport {
+    pub gambler_fallacy_detected: bool,
+    pub gambler_fallacy_details: String,
+    pub hot_hand_detected: bool,
+    pub hot_hand_details: String,
+    pub recency_bias_score: f64,
+    pub recency_bias_details: String,
+    pub clustering_illusion_warning: Option<String>,
+    pub overall_bias_risk: String, // "LOW", "ELEVATED", "HIGH"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceExplanation {
+    pub why_red: String,
+    pub why_green: String,
+    pub why_equilibrium: String,
+    pub why_estimate_changed: String,
+    pub why_degraded: String,
+    pub why_waiting: String,
+    pub missing_evidence: Vec<String>,
+    pub selected_model_rationale: String,
+    pub mathematical_baseline_retained: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

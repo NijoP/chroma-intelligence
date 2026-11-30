@@ -194,7 +194,13 @@ impl RoundStateService {
                 if pending_pred.is_none() {
                     if let Ok(rounds) = db.get_rounds(300, 0, true) {
                         let max_round_id = rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");
-                        let forecast = compute_next_colour_forecast(&rounds, &state.current_round_id, seconds, &state.game_phase);
+                        let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_forecast(
+                            &rounds,
+                            &state.current_round_id,
+                            seconds,
+                            &state.game_phase,
+                            None,
+                        );
                         
                         let snap = PredictionSnapshot {
                             id: format!("PRED_{}_{}", state.current_round_id, now),

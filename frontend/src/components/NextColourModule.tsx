@@ -123,18 +123,18 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
     advancedData.models_ranked.find((m) => m.model_id === selectedModelId) ||
     advancedData.models_ranked[0];
 
-  const isModelDegraded = activeModel?.status === "DEGRADED" || activeModel?.accuracy_red_green < 0.50;
+  const isModelDegraded = forecast.baseline_retained || activeModel?.status === "DEGRADED" || (activeModel?.brier_skill_score || 0) <= 0;
 
   // Previous settled prediction
   const prevEval: PaperPredictionScore | undefined = forecast.recent_paper_scores && forecast.recent_paper_scores.length > 0
     ? forecast.recent_paper_scores[0]
     : undefined;
 
-  // Target Round consistency check
-  const authoritativeTargetRound = roundState?.next_target_round_id || forecast.target_round_id;
+  // Target Round consistency check - Active betting round is the forecast target!
+  const authoritativeTargetRound = roundState?.current_round_id || forecast.target_round_id;
   const snapshotTargetRound = latestSnapshot?.target_round_id;
   const hasTargetMismatch = snapshotTargetRound && authoritativeTargetRound !== snapshotTargetRound;
-  const hasPickDivergence = latestSnapshot && latestSnapshot.leading_color !== forecast.leading_estimate;
+  const hasPickDivergence = latestSnapshot && !forecast.baseline_retained && latestSnapshot.leading_color !== forecast.leading_estimate;
 
   // Provenance formatting
   const provenance = roundState?.source_provenance || "SIMULATED_TEST";
@@ -425,6 +425,39 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                   {activeModel?.model_name || "Bayesian Dirichlet"}
                 </span>
               </div>
+
+              {latestSnapshot && (
+                <div className="mt-2.5 pt-2.5 border-t border-slate-800 space-y-1.5 text-xs font-mono">
+                  <div className="flex justify-between items-center text-slate-400">
+                    <span className="text-[10px] text-purple-300 font-bold uppercase tracking-wider">Frozen Ledger Snapshot</span>
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      latestSnapshot.status === "PENDING"
+                        ? "bg-purple-500/20 text-purple-300 border border-purple-500/30"
+                        : latestSnapshot.evaluated_outcome === "CORRECT"
+                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                        : "bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                    }`}>
+                      {latestSnapshot.status === "SETTLED" ? (latestSnapshot.evaluated_outcome || "SETTLED") : latestSnapshot.status}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Target Round:</span>
+                    <span className="text-purple-300 font-bold">#{latestSnapshot.target_round_id}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Frozen Pick:</span>
+                    <span className={`font-bold ${
+                      latestSnapshot.leading_color === "RED"
+                        ? "text-red-400"
+                        : latestSnapshot.leading_color === "GREEN"
+                        ? "text-emerald-400"
+                        : "text-slate-300"
+                    }`}>
+                      {latestSnapshot.leading_color} ({(latestSnapshot.leading_prob * 100).toFixed(1)}%)
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -637,83 +670,172 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
       </div>
 
       {/* ========================================================= */}
-      {/* 3. WHY THIS ESTIMATE? (INTELLIGENCE REASONING — PHASE 6)  */}
+      {/* 3. WHY THIS ESTIMATE? (INTELLIGENCE REASONING — PHASE 6 & 9) */}
       {/* ========================================================= */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
           <div className="flex items-center space-x-2">
             <HelpCircle className="w-5 h-5 text-indigo-400" />
             <h3 className="font-mono text-sm font-bold text-slate-100 uppercase tracking-wider">
-              WHY DOES THE ENGINE PRODUCE THIS ESTIMATE? (INTELLIGENCE REASONING)
+              WHY DOES THE ENGINE PRODUCE THIS ESTIMATE? (EVIDENCE REASONING)
             </h3>
           </div>
           <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-            6-Angle Decomposition
+            6-Question Causal Inquiry
           </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs font-mono">
-          {/* Angle 1: What happened in previous round */}
+          {/* Question 1: Why Red or Green or Equilibrium? */}
           <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
-            <span className="text-[10px] text-slate-500 uppercase font-bold block">1. Preceding Round Transition</span>
-            {roundState?.last_verified_result ? (
-              <p className="text-slate-300 leading-relaxed">
-                Round <span className="text-emerald-400 font-bold">#{roundState.last_verified_result.round_id}</span> settled with digit <span className="font-bold text-slate-100">{roundState.last_verified_result.digit}</span> (<span className="text-red-300 font-bold">{roundState.last_verified_result.color_display}</span>).
-              </p>
-            ) : prevEval ? (
-              <p className="text-slate-300 leading-relaxed">
-                Round <span className="text-emerald-400 font-bold">#{prevEval.round_id}</span> settled with digit <span className="font-bold text-slate-100">{prevEval.actual_digit}</span> (<span className="text-red-300 font-bold">{prevEval.actual_color}</span>).
-              </p>
-            ) : (
-              <p className="text-slate-400">Preceding round state currently synchronizing.</p>
-            )}
-          </div>
-
-          {/* Angle 2: Why previous forecast succeeded/failed */}
-          <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
-            <span className="text-[10px] text-slate-500 uppercase font-bold block">2. Previous Forecast Evaluation</span>
-            {prevEval ? (
-              <p className="text-slate-300 leading-relaxed">
-                Model predicted <span className="font-bold text-slate-100">{prevEval.predicted_color}</span> ({(prevEval.predicted_prob * 100).toFixed(1)}%). Actual: <span className="font-bold text-slate-100">{prevEval.actual_color}</span> → <span className={`font-bold ${prevEval.outcome === "WON" ? "text-emerald-400" : "text-rose-400"}`}>{prevEval.outcome}</span> (Brier: {prevEval.brier_contribution.toFixed(4)}).
-              </p>
-            ) : (
-              <p className="text-slate-400">Initial prediction snapshot pending verification.</p>
-            )}
-          </div>
-
-          {/* Angle 3: What changed in historical dataset */}
-          <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
-            <span className="text-[10px] text-slate-500 uppercase font-bold block">3. Dataset Updating & Priors</span>
+            <span className="text-[10px] text-cyan-400 uppercase font-bold block">
+              {forecast.leading_estimate === "RED"
+                ? "Why Red?"
+                : forecast.leading_estimate === "GREEN"
+                ? "Why Green?"
+                : "Why Equilibrium?"}
+            </span>
             <p className="text-slate-300 leading-relaxed">
-              Empirical Bayesian Dirichlet updating applied over <span className="text-slate-100 font-bold">{forecast.sample_size_evaluated}</span> verified rounds with uniform Dirichlet prior α=1.0.
+              {forecast.leading_estimate === "RED"
+                ? forecast.evidence_explanation?.why_red || "Empirical Dirichlet posterior on Red parity digits [0, 2, 4, 6, 8] exhibits positive margin over null baseline."
+                : forecast.leading_estimate === "GREEN"
+                ? forecast.evidence_explanation?.why_green || "Empirical Dirichlet posterior on Green parity digits [1, 3, 5, 7, 9] exhibits positive margin over null baseline."
+                : forecast.evidence_explanation?.why_equilibrium || "No model demonstrates a statistically significant out-of-sample edge. Retaining 50/50 baseline."}
             </p>
           </div>
 
-          {/* Angle 4: Which model is leading */}
+          {/* Question 2: Why did estimate change? */}
           <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
-            <span className="text-[10px] text-slate-500 uppercase font-bold block">4. Top-Ranked Architecture</span>
+            <span className="text-[10px] text-emerald-400 uppercase font-bold block">Why Did The Estimate Change?</span>
             <p className="text-slate-300 leading-relaxed">
-              Leading: <span className="text-indigo-300 font-bold">{activeModel?.model_name || "Markov 2nd-Order"}</span>. Walk-forward Brier Skill Score: <span className="text-emerald-400 font-bold">{((activeModel?.brier_skill_score || 0) * 100).toFixed(2)}%</span>.
+              {forecast.evidence_explanation?.why_estimate_changed ||
+                (roundState?.last_verified_result
+                  ? `Round #${roundState.last_verified_result.round_id} settled with digit ${roundState.last_verified_result.digit} (${roundState.last_verified_result.color_display}), updating Dirichlet posterior counts.`
+                  : "Incorporated preceding round outcome into Dirichlet posterior distribution.")}
             </p>
           </div>
 
-          {/* Angle 5: Why current estimate generated */}
+          {/* Question 3: Why is model degraded? */}
           <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
-            <span className="text-[10px] text-slate-500 uppercase font-bold block">5. Conditional Transition Factor</span>
+            <span className="text-[10px] text-amber-400 uppercase font-bold block">Why Is The Model Degraded?</span>
             <p className="text-slate-300 leading-relaxed">
-              Markov state transition conditional multiplier = <span className="text-emerald-400 font-bold">{advancedData.explanation.markov_conditional_factor.toFixed(3)}x</span>. Sequence regime: <span className="text-slate-200">{advancedData.explanation.streak_context}</span>.
+              {forecast.evidence_explanation?.why_degraded ||
+                "Candidate statistical models achieve non-positive Brier Skill Scores across walk-forward testing. No statistical evidence rejects memoryless independence."}
             </p>
           </div>
 
-          {/* Angle 6: Expiration & Invariant Boundary */}
+          {/* Question 4: Selected Model Rationale */}
           <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
-            <span className="text-[10px] text-slate-500 uppercase font-bold block">6. Lifecycle Cutoff & Expiry</span>
+            <span className="text-[10px] text-indigo-400 uppercase font-bold block">Selected Model Rationale</span>
             <p className="text-slate-300 leading-relaxed">
-              Prediction decision window closes at <span className="text-amber-400 font-bold">T-4s</span> before round settlement. Target round immutable lock expires when next round opens.
+              {forecast.evidence_explanation?.selected_model_rationale ||
+                "Uniform null baseline retained per Section 6 directive: Models without positive out-of-sample skill cannot override null baseline."}
             </p>
+          </div>
+
+          {/* Question 5: Why is the system waiting? */}
+          <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
+            <span className="text-[10px] text-purple-400 uppercase font-bold block">Why Is The System Waiting?</span>
+            <p className="text-slate-300 leading-relaxed">
+              {forecast.evidence_explanation?.why_waiting ||
+                `Active betting window open with ${displayCountdown}s remaining. Prediction decision cutoff at T-4s.`}
+            </p>
+          </div>
+
+          {/* Question 6: What evidence is missing? */}
+          <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
+            <span className="text-[10px] text-rose-400 uppercase font-bold block">What Evidence Is Missing?</span>
+            <ul className="text-slate-400 space-y-0.5 text-[11px] list-disc list-inside">
+              {(forecast.evidence_explanation?.missing_evidence || [
+                "Unrevealed server seed plaintext (cryptographically hidden)",
+                "Client seed parameter (session boundary)",
+                "Physical RNG hardware certification status"
+              ]).map((item, idx) => (
+                <li key={idx} className="truncate">{item}</li>
+              ))}
+            </ul>
           </div>
         </div>
       </div>
+
+      {/* ========================================================= */}
+      {/* 3B. COGNITIVE & BEHAVIOURAL BIAS AUDIT (SECTION 8)        */}
+      {/* ========================================================= */}
+      {forecast.cognitive_bias && (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="flex items-center space-x-2">
+              <ShieldAlert className="w-5 h-5 text-amber-400" />
+              <h3 className="font-mono text-sm font-bold text-slate-100 uppercase tracking-wider">
+                COGNITIVE & BEHAVIOURAL BIAS SAFEGUARDS (SECTION 8 RESEARCH)
+              </h3>
+            </div>
+            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${
+              forecast.cognitive_bias.overall_bias_risk === "HIGH"
+                ? "bg-rose-500/20 text-rose-400 border-rose-500/30"
+                : forecast.cognitive_bias.overall_bias_risk === "ELEVATED"
+                ? "bg-amber-500/20 text-amber-400 border-amber-500/30"
+                : "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
+            }`}>
+              Bias Risk: {forecast.cognitive_bias.overall_bias_risk}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs font-mono">
+            {/* Gambler's Fallacy */}
+            <div className={`p-3.5 rounded-lg border space-y-1.5 ${
+              forecast.cognitive_bias.gambler_fallacy_detected
+                ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                : "bg-slate-950 border-slate-800 text-slate-400"
+            }`}>
+              <div className="flex justify-between items-center">
+                <span className="text-[10px] uppercase font-bold text-slate-300">Gambler's Fallacy Hazard</span>
+                <span className={`text-[10px] font-bold ${forecast.cognitive_bias.gambler_fallacy_detected ? "text-rose-400" : "text-emerald-400"}`}>
+                  {forecast.cognitive_bias.gambler_fallacy_detected ? "ACTIVE ALERT" : "CLEAR"}
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                {forecast.cognitive_bias.gambler_fallacy_details}
+              </p>
+            </div>
+
+            {/* Hot-Hand Fallacy */}
+            <div className={`p-3.5 rounded-lg border space-y-1.5 ${
+              forecast.cognitive_bias.hot_hand_detected
+                ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                : "bg-slate-950 border-slate-800 text-slate-400"
+            }`}>
+              <div className="flex justify-between items-center">
+                <span className="text-[10px] uppercase font-bold text-slate-300">Hot-Hand Fallacy Hazard</span>
+                <span className={`text-[10px] font-bold ${forecast.cognitive_bias.hot_hand_detected ? "text-amber-400" : "text-emerald-400"}`}>
+                  {forecast.cognitive_bias.hot_hand_detected ? "STREAK ALERT" : "CLEAR"}
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                {forecast.cognitive_bias.hot_hand_details}
+              </p>
+            </div>
+
+            {/* Recency Bias & Clustering Illusion */}
+            <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5 text-slate-400">
+              <div className="flex justify-between items-center">
+                <span className="text-[10px] uppercase font-bold text-slate-300">Recency & Clustering Audit</span>
+                <span className="text-[10px] text-cyan-400 font-bold">
+                  Dev: {(forecast.cognitive_bias.recency_bias_score * 100).toFixed(1)}%
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                {forecast.cognitive_bias.recency_bias_details}
+              </p>
+              {forecast.cognitive_bias.clustering_illusion_warning && (
+                <p className="text-[10px] text-amber-400/90 pt-1 border-t border-slate-800">
+                  {forecast.cognitive_bias.clustering_illusion_warning}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ========================================================= */}
       {/* 4. PREVIOUS FORECAST RESULT & RECENT LEDGER VERIFICATION  */}

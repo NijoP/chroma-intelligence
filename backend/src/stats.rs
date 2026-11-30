@@ -1204,6 +1204,9 @@ pub fn compute_next_colour_forecast(
         cumulative_log_loss: avg_ll,
         sample_size_evaluated: total,
         immutable_snapshot_token,
+        baseline_retained: false,
+        cognitive_bias: None,
+        evidence_explanation: None,
     }
 }
 
