@@ -192,40 +192,14 @@ impl RoundStateService {
                 // Invariant Check & Prediction Freezing for the target round
                 let pending_pred = db.get_pending_prediction_for_round(&state.current_round_id).unwrap_or(None);
                 if pending_pred.is_none() {
-                    if let Ok(rounds) = db.get_rounds(300, 0, true) {
-                        let max_round_id = rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");
-                        let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_forecast(
-                            &rounds,
-                            &state.current_round_id,
-                            seconds,
-                            &state.game_phase,
-                            None,
-                        );
-                        
-                        let snap = PredictionSnapshot {
-                            id: format!("PRED_{}_{}", state.current_round_id, now),
-                            target_round_id: state.current_round_id.clone(),
-                            creation_ts: now,
-                            data_snapshot_id: format!("SNAP_DATA_{}", max_round_id),
-                            max_observed_round_id: max_round_id.to_string(),
-                            model_version: "BAYES_DIRICHLET_V2.0_EMPIRICAL".to_string(),
-                            digit_probabilities_json: serde_json::to_string(&forecast.digit_probabilities).unwrap_or_else(|_| "[]".to_string()),
-                            color_indicators_json: serde_json::to_string(&forecast.color_indicators).unwrap_or_else(|_| "[]".to_string()),
-                            baseline_probabilities_json: serde_json::json!({"RED": 0.50, "GREEN": 0.50, "VIOLET": 0.20, "DIGIT_UNIFORM": 0.10}).to_string(),
-                            leading_color: forecast.leading_estimate.clone(),
-                            leading_prob: forecast.leading_estimate_prob,
-                            status: "PENDING".to_string(),
-                            actual_digit: None,
-                            actual_color: None,
-                            evaluated_outcome: None,
-                            brier_loss: None,
-                            log_loss: None,
-                            error_diagnosis: None,
-                            evaluation_ts: None,
-                            created_at: now,
-                        };
-                        let _ = db.insert_prediction_snapshot(&snap);
+                    let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
+                        db,
+                        Some(&state.current_round_id),
+                        seconds,
+                        &state.game_phase,
+                    );
 
+                    if let Ok(Some(snap)) = db.get_pending_prediction_for_round(&state.current_round_id) {
                         let _ = broadcast_tx.send(WsMessage {
                             event_type: "PREDICTION_FROZEN".to_string(),
                             payload: serde_json::json!({

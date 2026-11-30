@@ -528,23 +528,11 @@ pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> 
     let seconds_remaining = r_state.visible_countdown_seconds.unwrap_or(10);
     let phase = r_state.game_phase.clone();
 
-    let rounds = match state.db.get_rounds(300, 0, true) {
-        Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
-        }
-    };
-
-    let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_forecast(
-        &rounds,
-        &target_round_id,
+    let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
+        &state.db,
+        Some(&target_round_id),
         seconds_remaining,
         &phase,
-        Some(&state.db),
     );
 
     (StatusCode::OK, Json(forecast)).into_response()

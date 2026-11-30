@@ -244,6 +244,9 @@ export interface NextColourForecast {
   baseline_retained: boolean;
   cognitive_bias?: CognitiveBiasReport;
   evidence_explanation?: EvidenceExplanation;
+  selected_model_name?: string;
+  confidence_label?: string;
+  data_source?: string;
 }
 
 export interface CognitiveBiasReport {

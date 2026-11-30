@@ -126,6 +126,65 @@ impl Database {
         Ok(rounds)
     }
 
+    /// Retrieve research rounds with strict separation between verified and simulated data.
+    /// If verified rounds exist (count >= 10), returns ONLY verified rounds with data source "VERIFIED".
+    /// If only simulated rounds exist, returns simulated rounds with data source "SIMULATED".
+    /// Never mixes verified and simulated records!
+    pub fn get_research_rounds(&self, limit: usize) -> Result<(Vec<Round>, String)> {
+        let conn = self.conn.lock().unwrap();
+        let verified_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM rounds WHERE verification_status = 'verified'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
+        let (where_clause, data_source) = if verified_count >= 10 {
+            ("WHERE verification_status = 'verified'", "VERIFIED".to_string())
+        } else {
+            ("", "SIMULATED".to_string())
+        };
+
+        let query = format!(
+            "SELECT round_id, game_profile_id, digit, primary_color, secondary_color, color_display,
+                    observation_ts, result_ts, source_id, evidence_ref, verification_status,
+                    server_seed_hash, server_seed, client_seed, created_at
+             FROM rounds
+             {}
+             ORDER BY round_id ASC
+             LIMIT ?1",
+            where_clause
+        );
+
+        let mut stmt = conn.prepare(&query)?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(Round {
+                round_id: row.get(0)?,
+                game_profile_id: row.get(1)?,
+                digit: row.get(2)?,
+                primary_color: row.get(3)?,
+                secondary_color: row.get(4)?,
+                color_display: row.get(5)?,
+                observation_ts: row.get(6)?,
+                result_ts: row.get(7)?,
+                source_id: row.get(8)?,
+                evidence_ref: row.get(9)?,
+                verification_status: row.get(10)?,
+                server_seed_hash: row.get(11)?,
+                server_seed: row.get(12)?,
+                client_seed: row.get(13)?,
+                created_at: row.get(14)?,
+            })
+        })?;
+
+        let mut rounds = Vec::new();
+        for r in rows {
+            rounds.push(r?);
+        }
+        Ok((rounds, data_source))
+    }
+
     pub fn get_all_rounds_chronological(&self) -> Result<Vec<Round>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

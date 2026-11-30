@@ -1207,6 +1207,9 @@ pub fn compute_next_colour_forecast(
         baseline_retained: false,
         cognitive_bias: None,
         evidence_explanation: None,
+        selected_model_name: "Bayesian Dirichlet-Multinomial".to_string(),
+        confidence_label: "Statistically Calibrated Wilson Interval".to_string(),
+        data_source: "SIMULATED".to_string(),
     }
 }
 

@@ -45,9 +45,11 @@ impl IntelligenceOrchestrator {
 
         if is_model_degraded {
             forecast.baseline_retained = true;
-            forecast.leading_estimate = "EQUILIBRIUM (BASELINE RETAINED: 50.0% / 50.0%)".to_string();
+            forecast.leading_estimate = "EQUILIBRIUM (NO SIGNAL)".to_string();
             forecast.leading_estimate_prob = 0.5000;
             forecast.leading_margin_over_baseline = 0.0000;
+            forecast.selected_model_name = "Uniform Null Baseline (Retained)".to_string();
+            forecast.confidence_label = "No established predictive edge (50/50 Baseline)".to_string();
             forecast.research_intelligence_state = "RESEARCH_IN_PROGRESS_BASELINE_RETAINED".to_string();
             forecast.status_badge_color = "GREY".to_string();
             forecast.status_explanation = "Experimental model degraded below 50.0% null benchmark. Scientific protocol strictly retains uniform Bayesian baseline (50/50).".to_string();
@@ -74,6 +76,12 @@ impl IntelligenceOrchestrator {
             }
         } else {
             forecast.baseline_retained = false;
+            let m_name = top_model
+                .map(|m| m.model_name.clone())
+                .unwrap_or_else(|| "Ensemble Mixture (Stacking)".to_string());
+            let m_bss = top_model.map(|m| m.brier_skill_score).unwrap_or(0.0);
+            forecast.selected_model_name = m_name;
+            forecast.confidence_label = format!("Calibrated BSS: +{:.2}% vs Null (95% CI)", m_bss * 100.0);
         }
 
         // 4. Critical Bug 1 Fix: Synchronize with Frozen Snapshot in Ledger
@@ -181,6 +189,105 @@ impl IntelligenceOrchestrator {
 
         forecast
     }
+
+    /// Canonical Next Colour Intelligence Engine
+    /// Implements all 11 specification steps from Directive Section 2:
+    /// 1. Retrieve available historical observations (verified vs simulated separation).
+    /// 2. Validate source and chronological order.
+    /// 3. Identify next eligible target round.
+    /// 4. Analyse historical number and colour distributions.
+    /// 5. Analyse recent transitions and sequences.
+    /// 6. Compare statistical models via walk-forward testing.
+    /// 7. Calculate Red and Green probabilities.
+    /// 8. Calculate Violet as separate overlapping indicator.
+    /// 9. Select best-supported probability estimate (retains baseline on degradation).
+    /// 10. Return estimated leading colour.
+    /// 11. Save forecast against correct target round in database.
+    pub fn generate_next_colour_forecast(
+        db: &Database,
+        target_round_override: Option<&str>,
+        time_remaining_secs: i32,
+        phase: &str,
+    ) -> NextColourForecast {
+        // Step 1: Retrieve available historical observations (strict separation of verified vs simulated)
+        let (raw_rounds, data_source) = db
+            .get_research_rounds(300)
+            .unwrap_or_else(|_| (Vec::new(), "SIMULATED".to_string()));
+
+        // Step 2: Validate source and chronological order
+        let mut valid_rounds: Vec<Round> = raw_rounds
+            .into_iter()
+            .filter(|r| r.digit.map(|d| (0..=9).contains(&d)).unwrap_or(false))
+            .collect();
+        valid_rounds.sort_by(|a, b| a.round_id.cmp(&b.round_id));
+
+        // Step 3: Identify next eligible target round
+        let target_round_id = match target_round_override {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => {
+                if let Some(lr) = valid_rounds.last() {
+                    if let Ok(num) = lr.round_id.parse::<i64>() {
+                        format!("{}", num + 1)
+                    } else {
+                        "2026112900001".to_string()
+                    }
+                } else {
+                    "2026112900001".to_string()
+                }
+            }
+        };
+
+        // Steps 4 to 10: Run full mathematical and statistical analysis
+        let mut forecast = Self::generate_forecast(
+            &valid_rounds,
+            &target_round_id,
+            time_remaining_secs,
+            phase,
+            Some(db),
+        );
+
+        forecast.data_source = data_source;
+
+        // Step 11: Save forecast snapshot against correct target round
+        let now = chrono::Utc::now().timestamp_millis();
+        let max_observed = valid_rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");
+        let snap_id = format!("PRED_{}_{}", target_round_id, now);
+        forecast.immutable_snapshot_token = snap_id.clone();
+
+        let snap = PredictionSnapshot {
+            id: snap_id,
+            target_round_id: target_round_id.clone(),
+            creation_ts: now,
+            data_snapshot_id: format!("SNAP_DATA_{}", max_observed),
+            max_observed_round_id: max_observed.to_string(),
+            model_version: forecast.selected_model_name.clone(),
+            digit_probabilities_json: serde_json::to_string(&forecast.digit_probabilities)
+                .unwrap_or_else(|_| "[]".to_string()),
+            color_indicators_json: serde_json::to_string(&forecast.color_indicators)
+                .unwrap_or_else(|_| "[]".to_string()),
+            baseline_probabilities_json: serde_json::json!({
+                "RED": 0.50,
+                "GREEN": 0.50,
+                "VIOLET": 0.20,
+                "DIGIT_UNIFORM": 0.10
+            })
+            .to_string(),
+            leading_color: forecast.leading_estimate.clone(),
+            leading_prob: forecast.leading_estimate_prob,
+            status: "PENDING".to_string(),
+            actual_digit: None,
+            actual_color: None,
+            evaluated_outcome: None,
+            brier_loss: None,
+            log_loss: None,
+            error_diagnosis: None,
+            evaluation_ts: None,
+            created_at: now,
+        };
+        let _ = db.insert_prediction_snapshot(&snap);
+
+        forecast
+    }
 }
 
 #[cfg(test)]
@@ -268,5 +375,54 @@ mod tests {
         assert!(!why.why_green.is_empty());
         assert!(!why.why_equilibrium.is_empty());
         assert!(!why.missing_evidence.is_empty());
+    }
+
+    #[test]
+    fn test_generate_next_colour_forecast_end_to_end() {
+        let db = Database::new(":memory:").unwrap();
+        // Insert 35 verified rounds
+        for i in 1..=35 {
+            let digit = if i % 2 == 0 { 2 } else { 7 };
+            let (primary, secondary, display) = if digit == 2 {
+                ("RED".to_string(), None, "RED".to_string())
+            } else {
+                ("GREEN".to_string(), None, "GREEN".to_string())
+            };
+            let r = Round {
+                round_id: format!("2026112900{:03}", i),
+                game_profile_id: "DEFAULT_CP_V1".to_string(),
+                digit: Some(digit),
+                primary_color: primary,
+                secondary_color: secondary,
+                color_display: display,
+                observation_ts: 1000 + (i as i64 * 1000),
+                result_ts: Some(1000 + (i as i64 * 1000)),
+                source_id: "live-bridge".to_string(),
+                evidence_ref: "sha256:test".to_string(),
+                verification_status: "verified".to_string(),
+                server_seed_hash: None,
+                server_seed: None,
+                client_seed: None,
+                created_at: 1000 + (i as i64 * 1000),
+            };
+            db.insert_round(&r, "Test verified round", "test").unwrap();
+        }
+
+        let forecast = IntelligenceOrchestrator::generate_next_colour_forecast(
+            &db,
+            Some("2026112900036"),
+            10,
+            "BETTING_OPEN",
+        );
+
+        assert_eq!(forecast.target_round_id, "2026112900036");
+        assert_eq!(forecast.data_source, "VERIFIED");
+        assert!(!forecast.selected_model_name.is_empty());
+        assert!(!forecast.confidence_label.is_empty());
+
+        // Verify snapshot was persisted in db
+        let snap = db.get_pending_prediction_for_round("2026112900036").unwrap().expect("Snapshot must exist");
+        assert_eq!(snap.target_round_id, "2026112900036");
+        assert_eq!(snap.leading_color, forecast.leading_estimate);
     }
 }

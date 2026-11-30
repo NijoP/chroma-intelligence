@@ -453,6 +453,9 @@ pub struct NextColourForecast {
     pub baseline_retained: bool,
     pub cognitive_bias: Option<CognitiveBiasReport>,
     pub evidence_explanation: Option<EvidenceExplanation>,
+    pub selected_model_name: String,
+    pub confidence_label: String,
+    pub data_source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -64,7 +64,7 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
   const [advancedData, setAdvancedData] = useState<AdvancedOptimizationPayload | null>(null);
   const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsPayload | null>(null);
   const [latestSnapshot, setLatestSnapshot] = useState<PredictionSnapshot | null>(null);
-  const [selectedModelId, setSelectedModelId] = useState<string>("MARKOV_2ND_ORDER");
+  const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [showObsModal, setShowObsModal] = useState(false);
 
@@ -139,6 +139,23 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
   // Provenance formatting
   const provenance = roundState?.source_provenance || "SIMULATED_TEST";
   const isFeedStale = diagnostics?.is_feed_stale || roundState?.data_freshness === "STALE";
+
+  const effectiveModelName =
+    forecast.selected_model_name || activeModel?.model_name || "Ensemble Mixture (Stacking)";
+  const effectiveDataSource =
+    forecast.data_source ||
+    (roundState?.source_provenance === "LIVE_OBSERVED"
+      ? "VERIFIED"
+      : roundState?.source_provenance === "MANUAL_VERIFIED"
+      ? "IMPORTED"
+      : "SIMULATED");
+  const effectiveConfidence =
+    forecast.confidence_label ||
+    (forecast.baseline_retained
+      ? "No established edge (50/50 Baseline)"
+      : `95% Wilson CI: [${((redIndicator?.ci_lower || 0.45) * 100).toFixed(1)}% - ${(
+          (redIndicator?.ci_upper || 0.55) * 100
+        ).toFixed(1)}%]`);
 
   return (
     <div className="space-y-6">
@@ -331,341 +348,315 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
       )}
 
       {/* ========================================================= */}
-      {/* 2. MAIN SECTION: NEXT ROUND ESTIMATE HERO & PROBABILITIES */}
+      {/* 2. PROMINENT RESULT: NEXT ROUND PREDICTION (SECTION 3)   */}
       {/* ========================================================= */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Leading Estimate Hero Card */}
-        <div className="lg:col-span-1 bg-gradient-to-br from-slate-900 via-slate-900 to-slate-950 border border-slate-800 rounded-xl p-6 shadow-xl flex flex-col justify-between relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-36 h-36 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none" />
+      <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-slate-950 border border-slate-800 rounded-2xl p-6 shadow-2xl relative overflow-hidden space-y-6">
+        <div className="absolute top-0 right-0 w-80 h-80 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none" />
 
-          <div>
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
-              <span className="text-xs font-mono uppercase tracking-wider text-slate-400 flex items-center">
-                <TrendingUp className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
-                Next Round Leading Estimate
+        {/* Top Header Row */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
+          <div className="flex items-center space-x-3">
+            <span className="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <Sparkles className="w-5 h-5" />
+            </span>
+            <div>
+              <span className="text-xs font-mono font-bold tracking-widest text-slate-400 uppercase block">
+                STATISTICAL ESTIMATE & OBSERVATION
               </span>
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">
-                Target #{authoritativeTargetRound}
-              </span>
-            </div>
-
-            {/* Degraded Model Honest Warning */}
-            {isModelDegraded && (
-              <div className="mb-4 p-2.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300 text-[11px] font-mono leading-relaxed">
-                <span className="font-bold block flex items-center gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                  Honest Model Notification:
-                </span>
-                Experimental model currently worse than 50.0% null benchmark. Scientific research protocol retains uniform Bayesian baseline.
-              </div>
-            )}
-
-            {/* Giant Radiant Indicator */}
-            <div className="my-5 text-center p-6 rounded-2xl bg-slate-950/70 border border-slate-800/80 shadow-inner">
-              <span className="text-[11px] uppercase tracking-widest text-slate-500 font-mono block mb-1">
-                Estimated Winning Parity
-              </span>
-              <div
-                className={`text-5xl font-black font-mono tracking-tight flex items-center justify-center space-x-3 drop-shadow-md ${
-                  forecast.leading_estimate === "RED"
-                    ? "text-red-400"
-                    : forecast.leading_estimate === "GREEN"
-                    ? "text-emerald-400"
-                    : "text-slate-300"
-                }`}
-              >
-                <span>{forecast.leading_estimate}</span>
-              </div>
-              <div className="mt-3 flex items-center justify-center space-x-2">
-                <span className="text-3xl font-mono font-bold text-slate-100">
-                  {(forecast.leading_estimate_prob * 100).toFixed(2)}%
-                </span>
-                <span
-                  className={`text-xs font-mono font-semibold px-2 py-0.5 rounded ${
-                    forecast.leading_margin_over_baseline >= 0
-                      ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                      : "bg-slate-800 text-slate-400"
-                  }`}
-                >
-                  {forecast.leading_margin_over_baseline >= 0 ? "+" : ""}
-                  {(forecast.leading_margin_over_baseline * 100).toFixed(2)}% vs Null (50.0%)
-                </span>
-              </div>
-            </div>
-
-            {/* Wilson Score 95% Confidence Interval & Immutable Ledger */}
-            <div className="p-3.5 rounded-lg bg-slate-950/60 border border-slate-800/80 space-y-2 text-xs font-mono text-slate-400">
-              <div className="flex justify-between">
-                <span>95% Wilson Interval:</span>
-                <span className="text-slate-200 font-semibold">
-                  [
-                  {(
-                    (forecast.leading_estimate === "RED"
-                      ? redIndicator?.ci_lower
-                      : greenIndicator?.ci_lower) || 0.45
-                  ).toFixed(3)}{" "}
-                  —{" "}
-                  {(
-                    (forecast.leading_estimate === "RED"
-                      ? redIndicator?.ci_upper
-                      : greenIndicator?.ci_upper) || 0.55
-                  ).toFixed(3)}
-                  ]
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Immutable Snapshot:</span>
-                <span className="text-purple-300 font-mono text-[11px] truncate max-w-[160px]" title={forecast.immutable_snapshot_token}>
-                  {forecast.immutable_snapshot_token}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Active Model:</span>
-                <span className="text-slate-300 font-semibold truncate max-w-[160px]">
-                  {activeModel?.model_name || "Bayesian Dirichlet"}
-                </span>
-              </div>
-
-              {latestSnapshot && (
-                <div className="mt-2.5 pt-2.5 border-t border-slate-800 space-y-1.5 text-xs font-mono">
-                  <div className="flex justify-between items-center text-slate-400">
-                    <span className="text-[10px] text-purple-300 font-bold uppercase tracking-wider">Frozen Ledger Snapshot</span>
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                      latestSnapshot.status === "PENDING"
-                        ? "bg-purple-500/20 text-purple-300 border border-purple-500/30"
-                        : latestSnapshot.evaluated_outcome === "CORRECT"
-                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                        : "bg-rose-500/20 text-rose-300 border border-rose-500/30"
-                    }`}>
-                      {latestSnapshot.status === "SETTLED" ? (latestSnapshot.evaluated_outcome || "SETTLED") : latestSnapshot.status}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Target Round:</span>
-                    <span className="text-purple-300 font-bold">#{latestSnapshot.target_round_id}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Frozen Pick:</span>
-                    <span className={`font-bold ${
-                      latestSnapshot.leading_color === "RED"
-                        ? "text-red-400"
-                        : latestSnapshot.leading_color === "GREEN"
-                        ? "text-emerald-400"
-                        : "text-slate-300"
-                    }`}>
-                      {latestSnapshot.leading_color} ({(latestSnapshot.leading_prob * 100).toFixed(1)}%)
-                    </span>
-                  </div>
-                </div>
-              )}
+              <h2 className="text-xl font-mono font-black tracking-tight text-slate-100 uppercase">
+                NEXT ROUND PREDICTION
+              </h2>
             </div>
           </div>
 
-          {/* Epistemic Risk Warning Banner */}
-          <div className="mt-5 pt-4 border-t border-slate-800 text-[11px] text-slate-400 leading-relaxed space-y-1">
-            <div className="flex items-start space-x-1.5 text-amber-400/90 font-medium">
-              <ShieldAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-              <span>Scientific Epistemic Boundary:</span>
-            </div>
-            <p>
-              Pre-round distribution estimate. Past rounds do not dictate future outcomes in a cryptographically random process. Never treat experimental estimates as guaranteed wagers.
-            </p>
+          <div className="flex items-center space-x-3">
+            <span className="px-3 py-1 rounded-full text-xs font-mono font-bold bg-slate-800 text-slate-200 border border-slate-700 flex items-center gap-1.5">
+              <span>TARGET ROUND:</span>
+              <span className="text-emerald-400">#{authoritativeTargetRound}</span>
+            </span>
+
+            <span className={`px-3 py-1 rounded-full text-xs font-mono font-bold border flex items-center gap-1.5 ${
+              isLocked
+                ? "bg-rose-500/10 text-rose-300 border-rose-500/30"
+                : "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+            }`}>
+              <Clock className="w-3.5 h-3.5" />
+              <span>{displayCountdown}s</span>
+              <span className="text-[10px] opacity-75">{isLocked ? "LOCKED" : "OPEN"}</span>
+            </span>
           </div>
         </div>
 
-        {/* 3 Overlapping Color Probability Indicators & 10-Digit Distribution */}
-        <div className="lg:col-span-2 space-y-5">
-          {/* 3 Indicator Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* RED CARD */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-md space-y-3 relative overflow-hidden">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-sm font-bold text-red-400 flex items-center">
-                  <span className="w-2.5 h-2.5 rounded-full bg-red-500 mr-2" />
-                  RED INDICATOR
-                </span>
-                <span className="text-xs font-mono text-slate-400">1.96x</span>
-              </div>
-              <div>
-                <div className="flex justify-between items-baseline">
-                  <span className="text-2xl font-mono font-bold text-slate-100">
-                    {((redIndicator?.probability || 0.5) * 100).toFixed(2)}%
-                  </span>
-                  <span className="text-xs font-mono text-slate-500">Base: 50.0%</span>
-                </div>
-                <div className="w-full bg-slate-950 h-2 rounded-full mt-2 overflow-hidden border border-slate-800">
-                  <div
-                    className="bg-red-500 h-full rounded-full transition-all duration-500"
-                    style={{ width: `${Math.min(100, (redIndicator?.probability || 0.5) * 100)}%` }}
-                  />
-                </div>
-              </div>
-              <div className="text-[11px] font-mono text-slate-400 space-y-1">
-                <div className="flex justify-between">
-                  <span>Digits:</span>
-                  <span className="text-red-400 font-semibold">[0, 2, 4, 6, 8]</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>95% CI:</span>
-                  <span>
-                    [{(redIndicator?.ci_lower || 0.45).toFixed(2)} — {(redIndicator?.ci_upper || 0.55).toFixed(2)}]
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* GREEN CARD */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-md space-y-3 relative overflow-hidden">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-sm font-bold text-emerald-400 flex items-center">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 mr-2" />
-                  GREEN INDICATOR
-                </span>
-                <span className="text-xs font-mono text-slate-400">1.96x</span>
-              </div>
-              <div>
-                <div className="flex justify-between items-baseline">
-                  <span className="text-2xl font-mono font-bold text-slate-100">
-                    {((greenIndicator?.probability || 0.5) * 100).toFixed(2)}%
-                  </span>
-                  <span className="text-xs font-mono text-slate-500">Base: 50.0%</span>
-                </div>
-                <div className="w-full bg-slate-950 h-2 rounded-full mt-2 overflow-hidden border border-slate-800">
-                  <div
-                    className="bg-emerald-500 h-full rounded-full transition-all duration-500"
-                    style={{ width: `${Math.min(100, (greenIndicator?.probability || 0.5) * 100)}%` }}
-                  />
-                </div>
-              </div>
-              <div className="text-[11px] font-mono text-slate-400 space-y-1">
-                <div className="flex justify-between">
-                  <span>Digits:</span>
-                  <span className="text-emerald-400 font-semibold">[1, 3, 5, 7, 9]</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>95% CI:</span>
-                  <span>
-                    [{(greenIndicator?.ci_lower || 0.45).toFixed(2)} — {(greenIndicator?.ci_upper || 0.55).toFixed(2)}]
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* VIOLET CARD */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-md space-y-3 relative overflow-hidden">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-sm font-bold text-purple-400 flex items-center">
-                  <span className="w-2.5 h-2.5 rounded-full bg-purple-500 mr-2" />
-                  VIOLET (DUAL)
-                </span>
-                <span className="text-xs font-mono text-purple-300">4.50x</span>
-              </div>
-              <div>
-                <div className="flex justify-between items-baseline">
-                  <span className="text-2xl font-mono font-bold text-slate-100">
-                    {((violetIndicator?.probability || 0.2) * 100).toFixed(2)}%
-                  </span>
-                  <span className="text-xs font-mono text-slate-500">Base: 20.0%</span>
-                </div>
-                <div className="w-full bg-slate-950 h-2 rounded-full mt-2 overflow-hidden border border-slate-800">
-                  <div
-                    className="bg-purple-500 h-full rounded-full transition-all duration-500"
-                    style={{ width: `${Math.min(100, (violetIndicator?.probability || 0.2) * 100)}%` }}
-                  />
-                </div>
-              </div>
-              <div className="text-[11px] font-mono text-slate-400 space-y-1">
-                <div className="flex justify-between">
-                  <span>Digits:</span>
-                  <span className="text-purple-400 font-semibold">[0, 5]</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>95% CI:</span>
-                  <span>
-                    [{(violetIndicator?.ci_lower || 0.15).toFixed(2)} — {(violetIndicator?.ci_upper || 0.25).toFixed(2)}]
-                  </span>
-                </div>
-              </div>
+        {/* Degraded Model Honest Notification */}
+        {isModelDegraded && (
+          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs font-mono flex items-start space-x-3">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <span className="font-bold block uppercase tracking-wider text-[11px]">
+                Honest Model Notification — Baseline Retained
+              </span>
+              <p className="text-slate-300 leading-relaxed text-[11px]">
+                Experimental prediction models performed worse than or equal to the 50.0% null benchmark (Brier Skill Score ≤ 0). Per scientific research integrity standards, the system retains the 50/50 uniform Bayesian baseline with zero manufactured directional edge.
+              </p>
             </div>
           </div>
+        )}
 
-          {/* Overlapping Probabilities Callout Banner */}
-          <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
+        {/* Central Leading Colour Showcase */}
+        <div className="p-8 rounded-2xl bg-slate-950/80 border border-slate-800/90 text-center space-y-3 relative overflow-hidden shadow-inner">
+          <span className="text-xs uppercase tracking-widest font-mono text-slate-500 block font-semibold">
+            ESTIMATED LEADING COLOUR
+          </span>
+
+          <div className="flex items-center justify-center">
+            {forecast.leading_estimate === "RED" ? (
+              <div className="flex items-center space-x-4">
+                <span className="w-5 h-5 rounded-full bg-red-500 shadow-[0_0_20px_rgba(239,68,68,0.7)] animate-pulse" />
+                <span className="text-6xl font-black font-mono tracking-tight text-red-400 drop-shadow-md">
+                  RED
+                </span>
+                <span className="text-3xl font-bold font-mono text-slate-200">
+                  {((redIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                </span>
+              </div>
+            ) : forecast.leading_estimate === "GREEN" ? (
+              <div className="flex items-center space-x-4">
+                <span className="w-5 h-5 rounded-full bg-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.7)] animate-pulse" />
+                <span className="text-6xl font-black font-mono tracking-tight text-emerald-400 drop-shadow-md">
+                  GREEN
+                </span>
+                <span className="text-3xl font-bold font-mono text-slate-200">
+                  {((greenIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center space-y-1">
+                <span className="text-3xl font-black font-mono tracking-tight text-slate-200">
+                  EQUILIBRIUM (NO SIGNAL)
+                </span>
+                <span className="text-xs font-mono text-slate-400">
+                  RED 50.00% / GREEN 50.00% — Zero Statistically Leading Direction
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 3 Prominent Colour Probability Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono">
+          {/* RED CARD */}
+          <div className="bg-slate-950/70 border border-red-500/20 rounded-xl p-4 space-y-3 relative overflow-hidden">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-mono font-bold text-slate-200 flex items-center">
-                <Scale className="w-4 h-4 mr-1.5 text-indigo-400" />
-                Overlapping Indicator Sum:{" "}
-                <span className="ml-1 text-emerald-400 font-bold">
-                  {(forecast.total_indicator_probability_sum * 100).toFixed(1)}%
-                </span>
-                <span className="ml-2 text-[10px] text-slate-400 font-normal">
-                  (Baseline: 120.0%)
-                </span>
+              <span className="font-bold text-sm text-red-400 flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-500" />
+                RED
               </span>
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-                Overlapping Measure Space
+              <span className="text-xs text-slate-400">1.96x Payout</span>
+            </div>
+            <div className="flex items-baseline justify-between">
+              <span className="text-3xl font-black text-slate-100">
+                {((redIndicator?.probability || 0.5) * 100).toFixed(2)}%
+              </span>
+              <span className="text-xs text-slate-500">Null: 50.00%</span>
+            </div>
+            <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-800">
+              <div
+                className="bg-red-500 h-full rounded-full transition-all duration-500"
+                style={{ width: `${Math.min(100, (redIndicator?.probability || 0.5) * 100)}%` }}
+              />
+            </div>
+            <div className="text-[11px] text-slate-400 flex justify-between pt-1">
+              <span>Digits [0, 2, 4, 6, 8]</span>
+              <span className="text-slate-300">
+                95% CI: [{(redIndicator?.ci_lower || 0.45).toFixed(2)} - {(redIndicator?.ci_upper || 0.55).toFixed(2)}]
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              {forecast.indicator_sum_explanation}
-            </p>
           </div>
 
-          {/* 10-Digit Discrete Probability Distribution Bar Chart */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-md space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-              <div className="flex items-center space-x-2">
-                <BarChart2 className="w-4 h-4 text-emerald-400" />
-                <h3 className="font-mono text-xs font-bold text-slate-200 uppercase tracking-wider">
-                  10-Digit Discrete Probability Distribution P(0) … P(9)
-                </h3>
+          {/* GREEN CARD */}
+          <div className="bg-slate-950/70 border border-emerald-500/20 rounded-xl p-4 space-y-3 relative overflow-hidden">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-sm text-emerald-400 flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                GREEN
+              </span>
+              <span className="text-xs text-slate-400">1.96x Payout</span>
+            </div>
+            <div className="flex items-baseline justify-between">
+              <span className="text-3xl font-black text-slate-100">
+                {((greenIndicator?.probability || 0.5) * 100).toFixed(2)}%
+              </span>
+              <span className="text-xs text-slate-500">Null: 50.00%</span>
+            </div>
+            <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-800">
+              <div
+                className="bg-emerald-500 h-full rounded-full transition-all duration-500"
+                style={{ width: `${Math.min(100, (greenIndicator?.probability || 0.5) * 100)}%` }}
+              />
+            </div>
+            <div className="text-[11px] text-slate-400 flex justify-between pt-1">
+              <span>Digits [1, 3, 5, 7, 9]</span>
+              <span className="text-slate-300">
+                95% CI: [{(greenIndicator?.ci_lower || 0.45).toFixed(2)} - {(greenIndicator?.ci_upper || 0.55).toFixed(2)}]
+              </span>
+            </div>
+          </div>
+
+          {/* VIOLET CARD */}
+          <div className="bg-slate-950/70 border border-purple-500/20 rounded-xl p-4 space-y-3 relative overflow-hidden">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-sm text-purple-400 flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-purple-500" />
+                VIOLET (DUAL)
+              </span>
+              <span className="text-xs text-purple-300 font-bold">4.50x Payout</span>
+            </div>
+            <div className="flex items-baseline justify-between">
+              <span className="text-3xl font-black text-slate-100">
+                {((violetIndicator?.probability || 0.2) * 100).toFixed(2)}%
+              </span>
+              <span className="text-xs text-slate-500">Null: 20.00%</span>
+            </div>
+            <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-800">
+              <div
+                className="bg-purple-500 h-full rounded-full transition-all duration-500"
+                style={{ width: `${Math.min(100, (violetIndicator?.probability || 0.2) * 100)}%` }}
+              />
+            </div>
+            <div className="text-[11px] text-slate-400 flex justify-between pt-1">
+              <span>Digits [0, 5] (Secondary)</span>
+              <span className="text-slate-300">
+                95% CI: [{(violetIndicator?.ci_lower || 0.15).toFixed(2)} - {(violetIndicator?.ci_upper || 0.25).toFixed(2)}]
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Metadata Footer Grid */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4 border-t border-slate-800/80 font-mono text-xs">
+          <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/80">
+            <span className="text-[10px] text-slate-500 uppercase font-semibold block">TARGET ROUND</span>
+            <span className="font-bold text-emerald-400 text-sm">#{authoritativeTargetRound}</span>
+          </div>
+
+          <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/80">
+            <span className="text-[10px] text-slate-500 uppercase font-semibold block">MODEL</span>
+            <span className="font-bold text-slate-200 text-xs truncate block" title={effectiveModelName}>
+              {effectiveModelName}
+            </span>
+          </div>
+
+          <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/80">
+            <span className="text-[10px] text-slate-500 uppercase font-semibold block">CONFIDENCE</span>
+            <span className="font-bold text-indigo-300 text-xs truncate block" title={effectiveConfidence}>
+              {effectiveConfidence}
+            </span>
+          </div>
+
+          <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/80">
+            <span className="text-[10px] text-slate-500 uppercase font-semibold block">DATA SOURCE</span>
+            <span className={`font-bold text-xs uppercase px-1.5 py-0.5 rounded inline-block ${
+              effectiveDataSource === "VERIFIED"
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                : effectiveDataSource === "IMPORTED"
+                ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
+                : "bg-purple-500/20 text-purple-300 border border-purple-500/30"
+            }`}>
+              {effectiveDataSource}
+            </span>
+          </div>
+        </div>
+
+        {/* Immutable Snapshot Verification Bar */}
+        {latestSnapshot && (
+          <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-slate-400">
+            <div className="flex items-center space-x-2">
+              <span className="text-[10px] text-purple-400 font-bold uppercase tracking-wider">
+                FROZEN SNAPSHOT:
+              </span>
+              <span className="text-slate-300 font-mono text-[11px] truncate max-w-[200px]" title={latestSnapshot.id}>
+                {latestSnapshot.id}
+              </span>
+              <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                latestSnapshot.status === "PENDING"
+                  ? "bg-purple-500/20 text-purple-300 border border-purple-500/30"
+                  : latestSnapshot.evaluated_outcome === "CORRECT"
+                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                  : "bg-rose-500/20 text-rose-300 border border-rose-500/30"
+              }`}>
+                {latestSnapshot.status === "SETTLED" ? (latestSnapshot.evaluated_outcome || "SETTLED") : latestSnapshot.status}
+              </span>
+            </div>
+
+            <div className="flex items-center space-x-3 text-[11px]">
+              <span>Frozen Pick:</span>
+              <span className={`font-bold ${
+                latestSnapshot.leading_color === "RED"
+                  ? "text-red-400"
+                  : latestSnapshot.leading_color === "GREEN"
+                  ? "text-emerald-400"
+                  : "text-slate-300"
+              }`}>
+                {latestSnapshot.leading_color} ({(latestSnapshot.leading_prob * 100).toFixed(1)}%)
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 10-Digit Discrete Probability Distribution Bar Chart */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-md space-y-3">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+          <div className="flex items-center space-x-2">
+            <BarChart2 className="w-4 h-4 text-emerald-400" />
+            <h3 className="font-mono text-xs font-bold text-slate-200 uppercase tracking-wider">
+              10-Digit Discrete Probability Distribution P(0) … P(9)
+            </h3>
+          </div>
+          <span className="text-[10px] font-mono text-slate-500">
+            Baseline = 10.0% Uniform
+          </span>
+        </div>
+
+        <div className="grid grid-cols-10 gap-1.5 pt-2">
+          {forecast.digit_probabilities.map((dp: DigitProb) => {
+            const isRed = dp.digit % 2 === 0;
+            const isViolet = dp.digit === 0 || dp.digit === 5;
+            const heightPct = Math.min(100, (dp.probability / 0.20) * 100);
+
+            return (
+              <div key={dp.digit} className="flex flex-col items-center space-y-1.5">
+                <span className="text-[10px] font-mono font-bold text-slate-300">
+                  {(dp.probability * 100).toFixed(1)}%
+                </span>
+                <div className="w-full bg-slate-950 h-24 rounded relative flex items-end p-0.5 border border-slate-800">
+                  <div
+                    className="absolute w-full border-t border-dashed border-slate-600 left-0 pointer-events-none"
+                    style={{ bottom: "50%" }}
+                    title="10.0% Uniform Baseline"
+                  />
+                  <div
+                    className={`w-full rounded transition-all duration-500 ${
+                      isRed ? "bg-red-500/80" : "bg-emerald-500/80"
+                    } ${isViolet ? "ring-1 ring-purple-400" : ""}`}
+                    style={{ height: `${heightPct}%` }}
+                  />
+                </div>
+                <div className="text-center font-mono">
+                  <span
+                    className={`text-xs font-bold block ${
+                      isViolet ? "text-purple-300" : isRed ? "text-red-400" : "text-emerald-400"
+                    }`}
+                  >
+                    {dp.digit}
+                  </span>
+                  <span className="text-[9px] text-slate-500 block">
+                    N={dp.count_observed}
+                  </span>
+                </div>
               </div>
-              <span className="text-[10px] font-mono text-slate-500">
-                Baseline = 10.0% Uniform
-              </span>
-            </div>
-
-            <div className="grid grid-cols-10 gap-1.5 pt-2">
-              {forecast.digit_probabilities.map((dp: DigitProb) => {
-                const isRed = dp.digit % 2 === 0;
-                const isViolet = dp.digit === 0 || dp.digit === 5;
-                const heightPct = Math.min(100, (dp.probability / 0.20) * 100);
-
-                return (
-                  <div key={dp.digit} className="flex flex-col items-center space-y-1.5">
-                    <span className="text-[10px] font-mono font-bold text-slate-300">
-                      {(dp.probability * 100).toFixed(1)}%
-                    </span>
-                    <div className="w-full bg-slate-950 h-24 rounded relative flex items-end p-0.5 border border-slate-800">
-                      <div
-                        className="absolute w-full border-t border-dashed border-slate-600 left-0 pointer-events-none"
-                        style={{ bottom: "50%" }}
-                        title="10.0% Uniform Baseline"
-                      />
-                      <div
-                        className={`w-full rounded transition-all duration-500 ${
-                          isRed ? "bg-red-500/80" : "bg-emerald-500/80"
-                        } ${isViolet ? "ring-1 ring-purple-400" : ""}`}
-                        style={{ height: `${heightPct}%` }}
-                      />
-                    </div>
-                    <div className="text-center font-mono">
-                      <span
-                        className={`text-xs font-bold block ${
-                          isViolet ? "text-purple-300" : isRed ? "text-red-400" : "text-emerald-400"
-                        }`}
-                      >
-                        {dp.digit}
-                      </span>
-                      <span className="text-[9px] text-slate-500 block">
-                        N={dp.count_observed}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+            );
+          })}
         </div>
       </div>
 
