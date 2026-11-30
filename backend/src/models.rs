@@ -589,3 +589,95 @@ pub struct AdvancedOptimizationPayload {
     pub feasibility_report: AccuracyTargetFeasibilityReport,
     pub explanation: NextRoundExplanation,
 }
+
+// ==========================================
+// 8. CHROMA 2.0 PREDICTION LIFECYCLE & MEMORY
+// ==========================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PredictionSnapshot {
+    pub id: String,
+    pub target_round_id: String,
+    pub creation_ts: i64,
+    pub data_snapshot_id: String,
+    pub max_observed_round_id: String,
+    pub model_version: String,
+    pub digit_probabilities_json: String,
+    pub color_indicators_json: String,
+    pub baseline_probabilities_json: String,
+    pub leading_color: String,
+    pub leading_prob: f64,
+    pub status: String, // "PENDING", "SETTLED", "INVALIDATED"
+    pub actual_digit: Option<i32>,
+    pub actual_color: Option<String>,
+    pub evaluated_outcome: Option<String>, // "CORRECT", "INCORRECT"
+    pub brier_loss: Option<f64>,
+    pub log_loss: Option<f64>,
+    pub error_diagnosis: Option<String>,
+    pub evaluation_ts: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchMemoryEntry {
+    pub id: String,
+    pub round_id: String,
+    pub memory_type: String, // "FAILURE_DIAGNOSIS", "SUCCESS_ANALYSIS", "REGIME_SHIFT", "CALIBRATION_UPDATE", "DATA_QUALITY_INCIDENT"
+    pub headline: String,
+    pub detail_json: String,
+    pub brier_impact: Option<f64>,
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObservationSyncEvent {
+    pub id: Option<i64>,
+    pub source_type: String, // "BROWSER_BRIDGE", "CDP_LOOPBACK", "HISTORICAL_IMPORT", "SYNTHETIC_TEST"
+    pub event_name: String, // "ROUND_ANNOUNCED", "COUNTDOWN_TICK", "BETTING_LOCKED", "RESULT_REVEALED", "ROUND_SETTLED"
+    pub round_id: String,
+    pub observed_countdown: Option<i32>,
+    pub observed_digit: Option<i32>,
+    pub observed_color: Option<String>,
+    pub raw_payload_json: Option<String>,
+    pub latency_ms: Option<i64>,
+    pub received_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionTelemetry {
+    pub connection_state: String, // "CONNECTED", "SYNCING", "STALE_DATA", "DISCONNECTED", "AUTHENTICATION_REQUIRED", "OBSERVATION_BLOCKED", "UNKNOWN_SOURCE_STATE"
+    pub target_url: String,
+    pub active_source: String,
+    pub last_event_ts: i64,
+    pub measured_round_duration_secs: Option<f64>,
+    pub status_notes: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserSyncRequest {
+    pub event_name: String,
+    pub round_id: String,
+    pub countdown: Option<i32>,
+    pub digit: Option<i32>,
+    pub color: Option<String>,
+    pub raw_data: Option<serde_json::Value>,
+    pub client_ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemDiagnosticsPayload {
+    pub connection_state: String,
+    pub source_active: String,
+    pub last_sync_time: i64,
+    pub is_feed_stale: bool,
+    pub measured_round_duration_secs: f64,
+    pub total_rounds_in_db: usize,
+    pub total_prediction_snapshots: usize,
+    pub pending_predictions_count: usize,
+    pub settled_predictions_count: usize,
+    pub total_memories_stored: usize,
+    pub recent_sync_events: Vec<ObservationSyncEvent>,
+    pub recent_memories: Vec<ResearchMemoryEntry>,
+    pub data_integrity_alerts: Vec<String>,
+}

@@ -3,7 +3,10 @@ use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
 use crate::{
     game_rules::GameRuleConfig,
-    models::{AuditEntry, EvidenceCapture, PaperBet, Round},
+    models::{
+        AuditEntry, ConnectionTelemetry, EvidenceCapture, ObservationSyncEvent, PaperBet,
+        PredictionSnapshot, ResearchMemoryEntry, Round,
+    },
 };
 
 #[derive(Clone)]
@@ -61,6 +64,17 @@ impl Database {
             let now = chrono::Utc::now().timestamp_millis();
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at, description) VALUES (2, ?1, 'Standard Game Profile & Model Registry')",
+                params![now],
+            )?;
+        }
+
+        // Migration 3: Chroma Intelligence 2.0 Autonomous Sync, Prediction Lifecycle & Adaptive Memory
+        if !applied_versions.contains(&3) {
+            let migration_sql = include_str!("../migrations/003_chroma_v2_intelligence.sql");
+            conn.execute_batch(migration_sql)?;
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (3, ?1, 'Chroma 2.0 Autonomous Sync, Prediction Lifecycle & Adaptive Memory')",
                 params![now],
             )?;
         }
@@ -455,6 +469,389 @@ impl Database {
         Ok(conn.last_insert_rowid())
     }
 
+    pub fn get_latest_round_id(&self) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT round_id FROM rounds ORDER BY round_id DESC LIMIT 1")?;
+        let mut rows = stmt.query([])?;
+        if let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            Ok(Some(id))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn get_total_rounds_count(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM rounds", [], |r| r.get(0))?;
+        Ok(count as usize)
+    }
+
+    pub fn insert_prediction_snapshot(&self, snap: &PredictionSnapshot) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO prediction_snapshots (
+                id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
+                model_version, digit_probabilities_json, color_indicators_json,
+                baseline_probabilities_json, leading_color, leading_prob, status,
+                actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
+                error_diagnosis, evaluation_ts, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![
+                snap.id,
+                snap.target_round_id,
+                snap.creation_ts,
+                snap.data_snapshot_id,
+                snap.max_observed_round_id,
+                snap.model_version,
+                snap.digit_probabilities_json,
+                snap.color_indicators_json,
+                snap.baseline_probabilities_json,
+                snap.leading_color,
+                snap.leading_prob,
+                snap.status,
+                snap.actual_digit,
+                snap.actual_color,
+                snap.evaluated_outcome,
+                snap.brier_loss,
+                snap.log_loss,
+                snap.error_diagnosis,
+                snap.evaluation_ts,
+                snap.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_latest_prediction_snapshot(&self) -> Result<Option<PredictionSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
+                    model_version, digit_probabilities_json, color_indicators_json,
+                    baseline_probabilities_json, leading_color, leading_prob, status,
+                    actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
+                    error_diagnosis, evaluation_ts, created_at
+             FROM prediction_snapshots
+             ORDER BY creation_ts DESC
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([], |row| {
+            Ok(PredictionSnapshot {
+                id: row.get(0)?,
+                target_round_id: row.get(1)?,
+                creation_ts: row.get(2)?,
+                data_snapshot_id: row.get(3)?,
+                max_observed_round_id: row.get(4)?,
+                model_version: row.get(5)?,
+                digit_probabilities_json: row.get(6)?,
+                color_indicators_json: row.get(7)?,
+                baseline_probabilities_json: row.get(8)?,
+                leading_color: row.get(9)?,
+                leading_prob: row.get(10)?,
+                status: row.get(11)?,
+                actual_digit: row.get(12)?,
+                actual_color: row.get(13)?,
+                evaluated_outcome: row.get(14)?,
+                brier_loss: row.get(15)?,
+                log_loss: row.get(16)?,
+                error_diagnosis: row.get(17)?,
+                evaluation_ts: row.get(18)?,
+                created_at: row.get(19)?,
+            })
+        })?;
+
+        if let Some(r) = rows.next() {
+            Ok(Some(r?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn get_pending_prediction_for_round(&self, round_id: &str) -> Result<Option<PredictionSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
+                    model_version, digit_probabilities_json, color_indicators_json,
+                    baseline_probabilities_json, leading_color, leading_prob, status,
+                    actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
+                    error_diagnosis, evaluation_ts, created_at
+             FROM prediction_snapshots
+             WHERE target_round_id = ?1 AND status = 'PENDING'
+             ORDER BY creation_ts DESC
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![round_id], |row| {
+            Ok(PredictionSnapshot {
+                id: row.get(0)?,
+                target_round_id: row.get(1)?,
+                creation_ts: row.get(2)?,
+                data_snapshot_id: row.get(3)?,
+                max_observed_round_id: row.get(4)?,
+                model_version: row.get(5)?,
+                digit_probabilities_json: row.get(6)?,
+                color_indicators_json: row.get(7)?,
+                baseline_probabilities_json: row.get(8)?,
+                leading_color: row.get(9)?,
+                leading_prob: row.get(10)?,
+                status: row.get(11)?,
+                actual_digit: row.get(12)?,
+                actual_color: row.get(13)?,
+                evaluated_outcome: row.get(14)?,
+                brier_loss: row.get(15)?,
+                log_loss: row.get(16)?,
+                error_diagnosis: row.get(17)?,
+                evaluation_ts: row.get(18)?,
+                created_at: row.get(19)?,
+            })
+        })?;
+
+        if let Some(r) = rows.next() {
+            Ok(Some(r?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn get_prediction_snapshots(&self, limit: usize) -> Result<Vec<PredictionSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
+                    model_version, digit_probabilities_json, color_indicators_json,
+                    baseline_probabilities_json, leading_color, leading_prob, status,
+                    actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
+                    error_diagnosis, evaluation_ts, created_at
+             FROM prediction_snapshots
+             ORDER BY creation_ts DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(PredictionSnapshot {
+                id: row.get(0)?,
+                target_round_id: row.get(1)?,
+                creation_ts: row.get(2)?,
+                data_snapshot_id: row.get(3)?,
+                max_observed_round_id: row.get(4)?,
+                model_version: row.get(5)?,
+                digit_probabilities_json: row.get(6)?,
+                color_indicators_json: row.get(7)?,
+                baseline_probabilities_json: row.get(8)?,
+                leading_color: row.get(9)?,
+                leading_prob: row.get(10)?,
+                status: row.get(11)?,
+                actual_digit: row.get(12)?,
+                actual_color: row.get(13)?,
+                evaluated_outcome: row.get(14)?,
+                brier_loss: row.get(15)?,
+                log_loss: row.get(16)?,
+                error_diagnosis: row.get(17)?,
+                evaluation_ts: row.get(18)?,
+                created_at: row.get(19)?,
+            })
+        })?;
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r?);
+        }
+        Ok(list)
+    }
+
+    pub fn reconcile_and_settle_prediction(
+        &self,
+        round_id: &str,
+        digit: i32,
+        color: &str,
+        outcome: &str,
+        brier: f64,
+        ll: f64,
+        diagnosis: &str,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let updated = conn.execute(
+            "UPDATE prediction_snapshots
+             SET status = 'SETTLED',
+                 actual_digit = ?1,
+                 actual_color = ?2,
+                 evaluated_outcome = ?3,
+                 brier_loss = ?4,
+                 log_loss = ?5,
+                 error_diagnosis = ?6,
+                 evaluation_ts = ?7
+             WHERE target_round_id = ?8 AND status = 'PENDING'",
+            params![digit, color, outcome, brier, ll, diagnosis, now, round_id],
+        )?;
+        Ok(updated > 0)
+    }
+
+    pub fn count_prediction_snapshots(&self) -> Result<(usize, usize, usize)> {
+        let conn = self.conn.lock().unwrap();
+        let total: i64 = conn.query_row("SELECT count(*) FROM prediction_snapshots", [], |r| r.get(0))?;
+        let pending: i64 = conn.query_row(
+            "SELECT count(*) FROM prediction_snapshots WHERE status = 'PENDING'",
+            [],
+            |r| r.get(0),
+        )?;
+        let settled: i64 = conn.query_row(
+            "SELECT count(*) FROM prediction_snapshots WHERE status = 'SETTLED'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((total as usize, pending as usize, settled as usize))
+    }
+
+    // Research Memory
+    pub fn insert_research_memory(&self, mem: &ResearchMemoryEntry) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO research_memory (
+                id, round_id, memory_type, headline, detail_json, brier_impact, timestamp
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                mem.id,
+                mem.round_id,
+                mem.memory_type,
+                mem.headline,
+                mem.detail_json,
+                mem.brier_impact,
+                mem.timestamp,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_research_memories(&self, limit: usize) -> Result<Vec<ResearchMemoryEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, round_id, memory_type, headline, detail_json, brier_impact, timestamp
+             FROM research_memory
+             ORDER BY timestamp DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(ResearchMemoryEntry {
+                id: row.get(0)?,
+                round_id: row.get(1)?,
+                memory_type: row.get(2)?,
+                headline: row.get(3)?,
+                detail_json: row.get(4)?,
+                brier_impact: row.get(5)?,
+                timestamp: row.get(6)?,
+            })
+        })?;
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r?);
+        }
+        Ok(list)
+    }
+
+    pub fn count_research_memories(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM research_memory", [], |r| r.get(0))?;
+        Ok(count as usize)
+    }
+
+    // Observation Stream Events
+    pub fn insert_observation_event(&self, evt: &ObservationSyncEvent) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO observation_events (
+                source_type, event_name, round_id, observed_countdown, observed_digit,
+                observed_color, raw_payload_json, latency_ms, received_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                evt.source_type,
+                evt.event_name,
+                evt.round_id,
+                evt.observed_countdown,
+                evt.observed_digit,
+                evt.observed_color,
+                evt.raw_payload_json,
+                evt.latency_ms,
+                evt.received_at,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn get_recent_observation_events(&self, limit: usize) -> Result<Vec<ObservationSyncEvent>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, source_type, event_name, round_id, observed_countdown, observed_digit,
+                    observed_color, raw_payload_json, latency_ms, received_at
+             FROM observation_events
+             ORDER BY id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(ObservationSyncEvent {
+                id: Some(row.get(0)?),
+                source_type: row.get(1)?,
+                event_name: row.get(2)?,
+                round_id: row.get(3)?,
+                observed_countdown: row.get(4)?,
+                observed_digit: row.get(5)?,
+                observed_color: row.get(6)?,
+                raw_payload_json: row.get(7)?,
+                latency_ms: row.get(8)?,
+                received_at: row.get(9)?,
+            })
+        })?;
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r?);
+        }
+        Ok(list)
+    }
+
+    // Connection Telemetry
+    pub fn get_latest_connection_telemetry(&self) -> Result<Option<ConnectionTelemetry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT connection_state, target_url, active_source, last_event_ts,
+                    measured_round_duration_secs, status_notes, updated_at
+             FROM connection_telemetry
+             ORDER BY id DESC
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([], |row| {
+            Ok(ConnectionTelemetry {
+                connection_state: row.get(0)?,
+                target_url: row.get(1)?,
+                active_source: row.get(2)?,
+                last_event_ts: row.get(3)?,
+                measured_round_duration_secs: row.get(4)?,
+                status_notes: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })?;
+        if let Some(r) = rows.next() {
+            Ok(Some(r?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn upsert_connection_telemetry(&self, t: &ConnectionTelemetry) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO connection_telemetry (
+                connection_state, target_url, active_source, last_event_ts,
+                measured_round_duration_secs, status_notes, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                t.connection_state,
+                t.target_url,
+                t.active_source,
+                t.last_event_ts,
+                t.measured_round_duration_secs,
+                t.status_notes,
+                t.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
     fn seed_initial_data_if_empty(&self) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let count: i64 = conn.query_row("SELECT count(*) FROM rounds", [], |r| r.get(0))?;
@@ -589,5 +986,74 @@ mod tests {
 
         let second = db.insert_round(&sample, "Duplicate insert", "TEST").unwrap();
         assert!(!second, "Duplicate round_id insertion must be rejected");
+    }
+
+    #[test]
+    fn test_chroma_2_prediction_lifecycle_and_memory() {
+        let db = Database::new(":memory:").expect("Failed to initialize in-memory database");
+        let round_id = "2026112999999";
+        let now = chrono::Utc::now().timestamp_millis();
+
+        // 1. Freeze prediction snapshot
+        let snap = PredictionSnapshot {
+            id: format!("PRED_{}", round_id),
+            target_round_id: round_id.to_string(),
+            creation_ts: now,
+            data_snapshot_id: "SNAP_DATA_INIT".to_string(),
+            max_observed_round_id: "2026112900010".to_string(),
+            model_version: "BAYES_DIRICHLET_V2.0_EMPIRICAL".to_string(),
+            digit_probabilities_json: "[]".to_string(),
+            color_indicators_json: "[]".to_string(),
+            baseline_probabilities_json: "{}".to_string(),
+            leading_color: "GREEN".to_string(),
+            leading_prob: 0.52,
+            status: "PENDING".to_string(),
+            actual_digit: None,
+            actual_color: None,
+            evaluated_outcome: None,
+            brier_loss: None,
+            log_loss: None,
+            error_diagnosis: None,
+            evaluation_ts: None,
+            created_at: now,
+        };
+
+        db.insert_prediction_snapshot(&snap).expect("Insert prediction snapshot failed");
+
+        let pending = db.get_pending_prediction_for_round(round_id).expect("Fetch pending failed");
+        assert!(pending.is_some(), "Pending prediction must exist");
+        assert_eq!(pending.unwrap().leading_color, "GREEN");
+
+        // 2. Reconcile and settle prediction
+        let settled = db.reconcile_and_settle_prediction(
+            round_id,
+            7,
+            "GREEN",
+            "CORRECT",
+            0.23,
+            0.65,
+            "Forecast aligned with outcome GREEN",
+        ).expect("Settlement failed");
+        assert!(settled, "Settlement should update 1 row");
+
+        // Verify settled state
+        let pending_after = db.get_pending_prediction_for_round(round_id).expect("Fetch pending failed");
+        assert!(pending_after.is_none(), "Pending prediction should now be resolved");
+
+        // 3. Insert and retrieve research memory
+        let mem = ResearchMemoryEntry {
+            id: format!("MEM_{}", round_id),
+            round_id: round_id.to_string(),
+            memory_type: "SUCCESS_ANALYSIS".to_string(),
+            headline: "Test Settle Success".to_string(),
+            detail_json: "{\"test\": true}".to_string(),
+            brier_impact: Some(0.23),
+            timestamp: now,
+        };
+        db.insert_research_memory(&mem).expect("Insert memory failed");
+
+        let memories = db.get_research_memories(10).expect("Fetch memories failed");
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0].headline, "Test Settle Success");
     }
 }

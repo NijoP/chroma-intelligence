@@ -16,15 +16,18 @@ use tokio::sync::broadcast;
 use tower_http::cors::{Any, CorsLayer};
 use crate::{
     api::{
-        create_paper_bet_handler, create_round_handler, get_advanced_models_handler, get_audit_handler,
-        get_evidence_handler, get_game_profiles_handler, get_models_handler,
-        get_next_colour_forecast_handler, get_observation_status_handler, get_paper_bets_handler,
+        browser_sync_handler, create_paper_bet_handler, create_round_handler,
+        get_advanced_models_handler, get_audit_handler, get_diagnostics_handler,
+        get_evidence_handler, get_game_profiles_handler, get_latest_prediction_handler,
+        get_models_handler, get_next_colour_forecast_handler, get_observation_status_handler,
+        get_paper_bets_handler, get_predictions_handler, get_research_memory_handler,
         get_rounds_handler, get_stats_handler, health_handler, import_csv_handler,
         import_json_handler, insert_evidence_handler, observe_round_handler, update_round_handler,
         verify_fairness_handler, AppState,
     },
     db::Database,
-    models::{Round, WsMessage},
+    models::{DigitProb, PredictionSnapshot, ResearchMemoryEntry, Round, WsMessage},
+    stats::compute_next_colour_forecast,
     ws::ws_handler,
 };
 
@@ -48,17 +51,65 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let worker_db = db.clone();
     tokio::spawn(async move {
         let mut countdown = 30i32;
-        let mut current_round_id = 2026112900121i64;
+        let latest_opt = worker_db.get_latest_round_id().unwrap_or(None);
+        let mut current_round_id = if let Some(lid) = latest_opt {
+            lid.parse::<i64>().unwrap_or(2026112900226) + 1
+        } else {
+            2026112900001
+        };
 
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             countdown -= 1;
 
+            let round_id_str = current_round_id.to_string();
+
             if countdown > 5 {
+                // Ensure prediction snapshot is frozen during betting open
+                let pending_pred = worker_db.get_pending_prediction_for_round(&round_id_str).unwrap_or(None);
+                if pending_pred.is_none() {
+                    if let Ok(rounds) = worker_db.get_rounds(100, 0, true) {
+                        let max_round_id = rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");
+                        let forecast = compute_next_colour_forecast(&rounds, &round_id_str, countdown, "BETTING_OPEN");
+                        let now = chrono::Utc::now().timestamp_millis();
+                        let snap = PredictionSnapshot {
+                            id: format!("PRED_{}_{}", round_id_str, now),
+                            target_round_id: round_id_str.clone(),
+                            creation_ts: now,
+                            data_snapshot_id: format!("SNAP_DATA_{}", max_round_id),
+                            max_observed_round_id: max_round_id.to_string(),
+                            model_version: "BAYES_DIRICHLET_V2.0_EMPIRICAL".to_string(),
+                            digit_probabilities_json: serde_json::to_string(&forecast.digit_probabilities).unwrap_or_else(|_| "[]".to_string()),
+                            color_indicators_json: serde_json::to_string(&forecast.color_indicators).unwrap_or_else(|_| "[]".to_string()),
+                            baseline_probabilities_json: serde_json::json!({"RED": 0.50, "GREEN": 0.50, "VIOLET": 0.20, "DIGIT_UNIFORM": 0.10}).to_string(),
+                            leading_color: forecast.leading_estimate.clone(),
+                            leading_prob: forecast.leading_estimate_prob,
+                            status: "PENDING".to_string(),
+                            actual_digit: None,
+                            actual_color: None,
+                            evaluated_outcome: None,
+                            brier_loss: None,
+                            log_loss: None,
+                            error_diagnosis: None,
+                            evaluation_ts: None,
+                            created_at: now,
+                        };
+                        let _ = worker_db.insert_prediction_snapshot(&snap);
+                        let _ = worker_tx.send(WsMessage {
+                            event_type: "PREDICTION_FROZEN".to_string(),
+                            payload: serde_json::json!({
+                                "snapshot": snap,
+                                "forecast": forecast
+                            }),
+                            timestamp: now,
+                        });
+                    }
+                }
+
                 let msg = WsMessage {
                     event_type: "TICK_COUNTDOWN".to_string(),
                     payload: serde_json::json!({
-                        "round_id": current_round_id.to_string(),
+                        "round_id": round_id_str,
                         "seconds_remaining": countdown,
                         "phase": "BETTING_OPEN"
                     }),
@@ -69,7 +120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let msg = WsMessage {
                     event_type: "TICK_COUNTDOWN".to_string(),
                     payload: serde_json::json!({
-                        "round_id": current_round_id.to_string(),
+                        "round_id": round_id_str,
                         "seconds_remaining": countdown,
                         "phase": "BETTING_LOCKED"
                     }),
@@ -91,12 +142,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let seed_hash = hex::encode(sha2::Sha256::digest(server_seed.as_bytes()));
 
                 let round = Round {
-                    round_id: current_round_id.to_string(),
+                    round_id: round_id_str.clone(),
                     game_profile_id: "DEFAULT_CP_V1".to_string(),
                     digit: Some(digit),
-                    primary_color: primary,
-                    secondary_color: secondary,
-                    color_display: display,
+                    primary_color: primary.clone(),
+                    secondary_color: secondary.clone(),
+                    color_display: display.clone(),
                     observation_ts: now,
                     result_ts: Some(now),
                     source_id: "live-monitor-ticker".to_string(),
@@ -108,7 +159,81 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     created_at: now,
                 };
 
-                let _ = worker_db.insert_round(&round, "Live Round Auto-Observed", "LIVE_MONITOR");
+                let inserted = worker_db.insert_round(&round, "Live Round Auto-Observed", "LIVE_MONITOR").unwrap_or(false);
+
+                // Reconcile and settle pending prediction snapshot
+                let pending_snap = worker_db.get_pending_prediction_for_round(&round_id_str).unwrap_or(None);
+                if let Some(snap) = pending_snap {
+                    let is_correct = snap.leading_color == primary || secondary.as_deref() == Some(&snap.leading_color);
+                    let outcome_str = if is_correct { "CORRECT" } else { "INCORRECT" };
+
+                    let digit_probs: Vec<DigitProb> = serde_json::from_str(&snap.digit_probabilities_json).unwrap_or_default();
+                    let (p_red, p_green) = if !digit_probs.is_empty() {
+                        let pr: f64 = digit_probs.iter().filter(|d| d.digit % 2 == 0).map(|d| d.probability).sum();
+                        let pg: f64 = digit_probs.iter().filter(|d| d.digit % 2 != 0).map(|d| d.probability).sum();
+                        (pr, pg)
+                    } else {
+                        (0.5, 0.5)
+                    };
+
+                    let ind_red = if primary == "RED" { 1.0 } else { 0.0 };
+                    let ind_green = if primary == "GREEN" { 1.0 } else { 0.0 };
+                    let brier = 0.5 * ((p_red - ind_red).powi(2) + (p_green - ind_green).powi(2));
+                    let p_actual = if primary == "RED" { p_red } else { p_green };
+                    let log_loss = -(p_actual.max(0.0001)).ln();
+
+                    let diagnosis = if is_correct {
+                        format!("Forecast leading estimate {} ({:.1}%) aligned with observed outcome {}.", snap.leading_color, snap.leading_prob * 100.0, display)
+                    } else {
+                        format!("Forecast leading estimate {} ({:.1}%) diverged from observed outcome {}. Dirichlet posterior updated.", snap.leading_color, snap.leading_prob * 100.0, display)
+                    };
+
+                    let _ = worker_db.reconcile_and_settle_prediction(
+                        &round_id_str,
+                        digit,
+                        &primary,
+                        outcome_str,
+                        brier,
+                        log_loss,
+                        &diagnosis,
+                    );
+
+                    let memory_type = if is_correct { "SUCCESS_ANALYSIS" } else { "FAILURE_DIAGNOSIS" };
+                    let headline = format!("Round {} Forecast Settle: {} (Digit {}, {})", round_id_str, outcome_str, digit, display);
+                    let memory = ResearchMemoryEntry {
+                        id: format!("MEM_{}_{}", round_id_str, now),
+                        round_id: round_id_str.clone(),
+                        memory_type: memory_type.to_string(),
+                        headline,
+                        detail_json: serde_json::json!({
+                            "predicted_color": snap.leading_color,
+                            "predicted_prob": snap.leading_prob,
+                            "actual_digit": digit,
+                            "actual_color": primary,
+                            "secondary_color": secondary,
+                            "brier_loss": brier,
+                            "log_loss": log_loss,
+                            "diagnosis": diagnosis,
+                            "was_new_insert": inserted
+                        }).to_string(),
+                        brier_impact: Some(brier),
+                        timestamp: now,
+                    };
+                    let _ = worker_db.insert_research_memory(&memory);
+
+                    let _ = worker_tx.send(WsMessage {
+                        event_type: "PREDICTION_SETTLED".to_string(),
+                        payload: serde_json::json!({
+                            "round_id": round_id_str,
+                            "outcome": outcome_str,
+                            "brier_loss": brier,
+                            "log_loss": log_loss,
+                            "diagnosis": diagnosis,
+                            "memory": memory
+                        }),
+                        timestamp: now,
+                    });
+                }
 
                 let msg = WsMessage {
                     event_type: "ROUND_REVEAL".to_string(),
@@ -137,6 +262,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/forecast/next", get(get_next_colour_forecast_handler))
         .route("/api/models/advanced", get(get_advanced_models_handler))
         .route("/api/observation/status", get(get_observation_status_handler))
+        .route("/api/observation/sync", post(browser_sync_handler))
+        .route("/api/diagnostics", get(get_diagnostics_handler))
+        .route("/api/memory", get(get_research_memory_handler))
+        .route("/api/predictions", get(get_predictions_handler))
+        .route("/api/prediction/latest", get(get_latest_prediction_handler))
         .route("/api/rounds/observe", post(observe_round_handler))
         .route("/api/rounds", get(get_rounds_handler).post(create_round_handler))
         .route("/api/rounds/:id", put(update_round_handler))

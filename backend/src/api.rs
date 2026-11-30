@@ -10,8 +10,11 @@ use crate::{
     db::Database,
     fairness::verify_fairness,
     models::{
-        CreatePaperBetRequest, CreateRoundRequest, EvidenceCapture, FairnessVerificationRequest,
-        ObservationStatus, ObserveRoundRequest, PaperBet, Round, UpdateRoundRequest,
+        BrowserSyncRequest, ConnectionTelemetry, CreatePaperBetRequest, CreateRoundRequest,
+        DigitProb, EvidenceCapture, FairnessVerificationRequest, NextColourForecast,
+        ObservationStatus, ObservationSyncEvent, ObserveRoundRequest, PaperBet,
+        PredictionSnapshot, ResearchMemoryEntry, Round, SystemDiagnosticsPayload,
+        UpdateRoundRequest,
     },
     stats::{compute_advanced_optimization, compute_next_colour_forecast, compute_stats, evaluate_models},
 };
@@ -671,5 +674,329 @@ pub async fn observe_round_handler(
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
+    }
+}
+
+// ==========================================
+// CHROMA 2.0: OBSERVATION SYNC & PREDICTION LIFECYCLE
+// ==========================================
+
+fn create_snapshot_from_forecast(forecast: &NextColourForecast, max_observed_round: &str) -> PredictionSnapshot {
+    let now = chrono::Utc::now().timestamp_millis();
+    let id = format!("PRED_{}_{}", forecast.target_round_id, now);
+    let digit_probs_json = serde_json::to_string(&forecast.digit_probabilities).unwrap_or_else(|_| "[]".to_string());
+    let color_indicators_json = serde_json::to_string(&forecast.color_indicators).unwrap_or_else(|_| "[]".to_string());
+    let baseline_json = serde_json::to_string(&serde_json::json!({
+        "RED": 0.50,
+        "GREEN": 0.50,
+        "VIOLET": 0.20,
+        "DIGIT_UNIFORM": 0.10
+    })).unwrap_or_else(|_| "{}".to_string());
+
+    PredictionSnapshot {
+        id,
+        target_round_id: forecast.target_round_id.clone(),
+        creation_ts: now,
+        data_snapshot_id: format!("SNAP_DATA_{}", max_observed_round),
+        max_observed_round_id: max_observed_round.to_string(),
+        model_version: "BAYES_DIRICHLET_V2.0_EMPIRICAL".to_string(),
+        digit_probabilities_json: digit_probs_json,
+        color_indicators_json,
+        baseline_probabilities_json: baseline_json,
+        leading_color: forecast.leading_estimate.clone(),
+        leading_prob: forecast.leading_estimate_prob,
+        status: "PENDING".to_string(),
+        actual_digit: None,
+        actual_color: None,
+        evaluated_outcome: None,
+        brier_loss: None,
+        log_loss: None,
+        error_diagnosis: None,
+        evaluation_ts: None,
+        created_at: now,
+    }
+}
+
+// POST /api/observation/sync
+pub async fn browser_sync_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<BrowserSyncRequest>,
+) -> impl IntoResponse {
+    let now = chrono::Utc::now().timestamp_millis();
+    let raw_payload_json = payload.raw_data.as_ref().map(|v| v.to_string());
+    let latency_ms = payload.client_ts.map(|cts| (now - cts).max(0));
+
+    // 1. Record incoming event in observation stream
+    let sync_event = ObservationSyncEvent {
+        id: None,
+        source_type: "BROWSER_BRIDGE".to_string(),
+        event_name: payload.event_name.clone(),
+        round_id: payload.round_id.clone(),
+        observed_countdown: payload.countdown,
+        observed_digit: payload.digit,
+        observed_color: payload.color.clone(),
+        raw_payload_json,
+        latency_ms,
+        received_at: now,
+    };
+    let _ = state.db.insert_observation_event(&sync_event);
+
+    // 2. Update Connection Telemetry
+    let telemetry = ConnectionTelemetry {
+        connection_state: "CONNECTED".to_string(),
+        target_url: "https://indian.1xbet.com/en/slots/game/101345/color-prediction".to_string(),
+        active_source: "BROWSER_BRIDGE".to_string(),
+        last_event_ts: now,
+        measured_round_duration_secs: Some(30.0),
+        status_notes: format!("Active bridge: received {}", payload.event_name),
+        updated_at: now,
+    };
+    let _ = state.db.upsert_connection_telemetry(&telemetry);
+
+    // 3. Dispatch based on event
+    match payload.event_name.as_str() {
+        "ROUND_ANNOUNCED" | "COUNTDOWN_TICK" | "BETTING_LOCKED" => {
+            let seconds = payload.countdown.unwrap_or(30);
+            let phase = if seconds <= 5 { "BETTING_LOCKED" } else { "BETTING_OPEN" };
+
+            // Check if prediction snapshot already exists for this target round
+            let existing_pred = state.db.get_pending_prediction_for_round(&payload.round_id).unwrap_or(None);
+            if existing_pred.is_none() {
+                if let Ok(rounds) = state.db.get_rounds(100, 0, true) {
+                    let max_round_id = rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");
+                    let forecast = compute_next_colour_forecast(&rounds, &payload.round_id, seconds, phase);
+                    let snapshot = create_snapshot_from_forecast(&forecast, max_round_id);
+                    let _ = state.db.insert_prediction_snapshot(&snapshot);
+
+                    // Broadcast PREDICTION_FROZEN
+                    let msg = WsMessage {
+                        event_type: "PREDICTION_FROZEN".to_string(),
+                        payload: json!({
+                            "snapshot": snapshot,
+                            "forecast": forecast
+                        }),
+                        timestamp: now,
+                    };
+                    let _ = state.broadcast_tx.send(msg);
+                }
+            }
+
+            // Broadcast TICK_COUNTDOWN
+            let tick_msg = WsMessage {
+                event_type: "TICK_COUNTDOWN".to_string(),
+                payload: json!({
+                    "round_id": payload.round_id,
+                    "seconds_remaining": seconds,
+                    "phase": phase
+                }),
+                timestamp: now,
+            };
+            let _ = state.broadcast_tx.send(tick_msg);
+
+            (StatusCode::OK, Json(json!({ "status": "acknowledged", "event": payload.event_name }))).into_response()
+        }
+        "ROUND_SETTLED" | "RESULT_REVEALED" => {
+            if let Some(digit) = payload.digit {
+                let (primary, secondary, display) = match digit {
+                    0 => ("RED".to_string(), Some("VIOLET".to_string()), "RED+VIOLET".to_string()),
+                    5 => ("GREEN".to_string(), Some("VIOLET".to_string()), "GREEN+VIOLET".to_string()),
+                    1 | 3 | 7 | 9 => ("GREEN".to_string(), None, "GREEN".to_string()),
+                    _ => ("RED".to_string(), None, "RED".to_string()),
+                };
+
+                let round = Round {
+                    round_id: payload.round_id.clone(),
+                    game_profile_id: "DEFAULT_CP_V1".to_string(),
+                    digit: Some(digit),
+                    primary_color: primary.clone(),
+                    secondary_color: secondary.clone(),
+                    color_display: display.clone(),
+                    observation_ts: now,
+                    result_ts: Some(now),
+                    source_id: "live-browser-bridge".to_string(),
+                    evidence_ref: "browser-bridge-sync".to_string(),
+                    verification_status: "verified".to_string(),
+                    server_seed_hash: None,
+                    server_seed: None,
+                    client_seed: None,
+                    created_at: now,
+                };
+
+                let inserted = state.db.insert_round(&round, "Live Round Ingested via Browser Bridge", "BROWSER_BRIDGE").unwrap_or(false);
+
+                // Reconcile pending prediction snapshot
+                let pending_snap = state.db.get_pending_prediction_for_round(&payload.round_id).unwrap_or(None);
+                if let Some(snap) = pending_snap {
+                    let is_correct = snap.leading_color == primary || secondary.as_deref() == Some(&snap.leading_color);
+                    let outcome_str = if is_correct { "CORRECT" } else { "INCORRECT" };
+
+                    // Parse digit probabilities to compute exact Brier and Log Loss
+                    let digit_probs: Vec<DigitProb> = serde_json::from_str(&snap.digit_probabilities_json).unwrap_or_default();
+                    let (p_red, p_green) = if !digit_probs.is_empty() {
+                        let pr: f64 = digit_probs.iter().filter(|d| d.digit % 2 == 0).map(|d| d.probability).sum();
+                        let pg: f64 = digit_probs.iter().filter(|d| d.digit % 2 != 0).map(|d| d.probability).sum();
+                        (pr, pg)
+                    } else {
+                        (0.5, 0.5)
+                    };
+
+                    let ind_red = if primary == "RED" { 1.0 } else { 0.0 };
+                    let ind_green = if primary == "GREEN" { 1.0 } else { 0.0 };
+                    let brier = 0.5 * ((p_red - ind_red).powi(2) + (p_green - ind_green).powi(2));
+                    let p_actual = if primary == "RED" { p_red } else { p_green };
+                    let log_loss = -(p_actual.max(0.0001)).ln();
+
+                    let diagnosis = if is_correct {
+                        format!("Forecast leading estimate {} ({:.1}%) aligned with observed outcome {}.", snap.leading_color, snap.leading_prob * 100.0, display)
+                    } else {
+                        format!("Forecast leading estimate {} ({:.1}%) diverged from observed outcome {}. Dirichlet posterior updated.", snap.leading_color, snap.leading_prob * 100.0, display)
+                    };
+
+                    let _ = state.db.reconcile_and_settle_prediction(
+                        &payload.round_id,
+                        digit,
+                        &primary,
+                        outcome_str,
+                        brier,
+                        log_loss,
+                        &diagnosis,
+                    );
+
+                    // Add to research memory
+                    let memory_type = if is_correct { "SUCCESS_ANALYSIS" } else { "FAILURE_DIAGNOSIS" };
+                    let headline = format!("Round {} Forecast Settle: {} (Digit {}, {})", payload.round_id, outcome_str, digit, display);
+                    let memory = ResearchMemoryEntry {
+                        id: format!("MEM_{}_{}", payload.round_id, now),
+                        round_id: payload.round_id.clone(),
+                        memory_type: memory_type.to_string(),
+                        headline,
+                        detail_json: json!({
+                            "predicted_color": snap.leading_color,
+                            "predicted_prob": snap.leading_prob,
+                            "actual_digit": digit,
+                            "actual_color": primary,
+                            "secondary_color": secondary,
+                            "brier_loss": brier,
+                            "log_loss": log_loss,
+                            "diagnosis": diagnosis,
+                            "was_new_insert": inserted
+                        }).to_string(),
+                        brier_impact: Some(brier),
+                        timestamp: now,
+                    };
+                    let _ = state.db.insert_research_memory(&memory);
+
+                    // Broadcast SETTLED event
+                    let settle_msg = WsMessage {
+                        event_type: "PREDICTION_SETTLED".to_string(),
+                        payload: json!({
+                            "round_id": payload.round_id,
+                            "outcome": outcome_str,
+                            "brier_loss": brier,
+                            "log_loss": log_loss,
+                            "diagnosis": diagnosis,
+                            "memory": memory
+                        }),
+                        timestamp: now,
+                    };
+                    let _ = state.broadcast_tx.send(settle_msg);
+                }
+
+                // Broadcast ROUND_REVEAL
+                let round_msg = WsMessage {
+                    event_type: "ROUND_REVEAL".to_string(),
+                    payload: json!({
+                        "round": round,
+                        "phase": "ROUND_SETTLED"
+                    }),
+                    timestamp: now,
+                };
+                let _ = state.broadcast_tx.send(round_msg);
+
+                (StatusCode::OK, Json(json!({ "status": "settled", "round_id": payload.round_id, "digit": digit }))).into_response()
+            } else {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": "ROUND_SETTLED requires digit" }))).into_response()
+            }
+        }
+        _ => (StatusCode::OK, Json(json!({ "status": "recorded", "event": payload.event_name }))).into_response(),
+    }
+}
+
+// GET /api/diagnostics
+pub async fn get_diagnostics_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let now = chrono::Utc::now().timestamp_millis();
+    let telemetry = state.db.get_latest_connection_telemetry().unwrap_or(None).unwrap_or(ConnectionTelemetry {
+        connection_state: "CONNECTED".to_string(),
+        target_url: "https://indian.1xbet.com/en/slots/game/101345/color-prediction".to_string(),
+        active_source: "LOCAL_SIMULATOR_TICKER".to_string(),
+        last_event_ts: now,
+        measured_round_duration_secs: Some(30.0),
+        status_notes: "Autonomous background loop operational".to_string(),
+        updated_at: now,
+    });
+
+    let is_feed_stale = (now - telemetry.last_event_ts) > 60_000;
+    let total_rounds = state.db.get_total_rounds_count().unwrap_or(0);
+    let (total_preds, pending_preds, settled_preds) = state.db.count_prediction_snapshots().unwrap_or((0, 0, 0));
+    let total_memories = state.db.count_research_memories().unwrap_or(0);
+    let recent_events = state.db.get_recent_observation_events(20).unwrap_or_default();
+    let recent_memories = state.db.get_research_memories(20).unwrap_or_default();
+
+    let mut data_integrity_alerts = Vec::new();
+    if is_feed_stale {
+        data_integrity_alerts.push("Live observation feed is STALE (no synchronization events in > 60s).".to_string());
+    }
+    if total_rounds == 0 {
+        data_integrity_alerts.push("Ledger contains 0 rounds. Cold start state.".to_string());
+    }
+
+    let payload = SystemDiagnosticsPayload {
+        connection_state: if is_feed_stale { "STALE_DATA".to_string() } else { telemetry.connection_state },
+        source_active: telemetry.active_source,
+        last_sync_time: telemetry.last_event_ts,
+        is_feed_stale,
+        measured_round_duration_secs: telemetry.measured_round_duration_secs.unwrap_or(30.0),
+        total_rounds_in_db: total_rounds,
+        total_prediction_snapshots: total_preds,
+        pending_predictions_count: pending_preds,
+        settled_predictions_count: settled_preds,
+        total_memories_stored: total_memories,
+        recent_sync_events: recent_events,
+        recent_memories,
+        data_integrity_alerts,
+    };
+
+    (StatusCode::OK, Json(payload)).into_response()
+}
+
+// GET /api/memory
+pub async fn get_research_memory_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    match state.db.get_research_memories(50) {
+        Ok(memories) => (StatusCode::OK, Json(json!({ "memories": memories }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+// GET /api/predictions
+pub async fn get_predictions_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    match state.db.get_prediction_snapshots(50) {
+        Ok(snapshots) => (StatusCode::OK, Json(json!({ "snapshots": snapshots }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+// GET /api/prediction/latest
+pub async fn get_latest_prediction_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    match state.db.get_latest_prediction_snapshot() {
+        Ok(snapshot) => (StatusCode::OK, Json(json!({ "snapshot": snapshot }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }

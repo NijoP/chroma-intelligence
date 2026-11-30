@@ -11,6 +11,7 @@ import { ConfigLogsModule } from "./components/ConfigLogsModule";
 import { DataIntegrityModule } from "./components/DataIntegrityModule";
 import { FairnessModule } from "./components/FairnessModule";
 import { HistoricalModule } from "./components/HistoricalModule";
+import { IntelligenceMemoryModule } from "./components/IntelligenceMemoryModule";
 import { LiveMonitorModule } from "./components/LiveMonitorModule";
 import { ModelResearchModule } from "./components/ModelResearchModule";
 import { Navbar } from "./components/Navbar";
@@ -18,6 +19,7 @@ import { NextColourModule } from "./components/NextColourModule";
 import { OverviewModule } from "./components/OverviewModule";
 import { ReaExplorerModule } from "./components/ReaExplorerModule";
 import { StatisticalModule } from "./components/StatisticalModule";
+import { SystemDiagnosticsModule } from "./components/SystemDiagnosticsModule";
 import {
   AuditEntry,
   EvidenceCapture,
@@ -146,6 +148,8 @@ export const App: React.FC = () => {
         "overview",
         "live",
         "forecast",
+        "memory",
+        "diagnostics",
         "history",
         "stats",
         "models",
@@ -201,6 +205,10 @@ export const App: React.FC = () => {
             currentRoundId={currentRoundId}
           />
         )}
+
+        {activeTab === "memory" && <IntelligenceMemoryModule />}
+
+        {activeTab === "diagnostics" && <SystemDiagnosticsModule />}
 
         {activeTab === "history" && (
           <HistoricalModule rounds={rounds} onRoundUpdated={loadData} />

@@ -1,14 +1,18 @@
 import {
   AdvancedOptimizationPayload,
   AuditEntry,
+  BrowserSyncRequest,
   EvidenceCapture,
   FairnessVerificationResult,
   ModelEvaluation,
   NextColourForecast,
   ObservationStatus,
   PaperBet,
+  PredictionSnapshot,
+  ResearchMemoryEntry,
   Round,
   StatsSummary,
+  SystemDiagnosticsPayload,
 } from "./types";
 
 const BASE_URL = "/api";
@@ -171,4 +175,45 @@ export async function fetchAdvancedModels(): Promise<AdvancedOptimizationPayload
   const res = await fetch(`${BASE_URL}/models/advanced`);
   if (!res.ok) throw new Error(`Failed to fetch advanced model optimizations: ${res.statusText}`);
   return res.json();
+}
+
+// Chroma 2.0 Autonomous Sync, Diagnostics & Memory APIs
+export async function syncBrowserObservation(req: BrowserSyncRequest): Promise<{ status: string; event: string }> {
+  const res = await fetch(`${BASE_URL}/observation/sync`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Failed to sync observation: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+export async function fetchSystemDiagnostics(): Promise<SystemDiagnosticsPayload> {
+  const res = await fetch(`${BASE_URL}/diagnostics`);
+  if (!res.ok) throw new Error(`Failed to fetch diagnostics: ${res.statusText}`);
+  return res.json();
+}
+
+export async function fetchResearchMemory(): Promise<ResearchMemoryEntry[]> {
+  const res = await fetch(`${BASE_URL}/memory`);
+  if (!res.ok) throw new Error(`Failed to fetch research memory: ${res.statusText}`);
+  const data = await res.json();
+  return data.memories || [];
+}
+
+export async function fetchPredictionSnapshots(): Promise<PredictionSnapshot[]> {
+  const res = await fetch(`${BASE_URL}/predictions`);
+  if (!res.ok) throw new Error(`Failed to fetch prediction snapshots: ${res.statusText}`);
+  const data = await res.json();
+  return data.snapshots || [];
+}
+
+export async function fetchLatestPrediction(): Promise<PredictionSnapshot | null> {
+  const res = await fetch(`${BASE_URL}/prediction/latest`);
+  if (!res.ok) throw new Error(`Failed to fetch latest prediction: ${res.statusText}`);
+  const data = await res.json();
+  return data.snapshot || null;
 }

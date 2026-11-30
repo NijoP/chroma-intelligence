@@ -366,4 +366,88 @@ export type ModuleTab =
   | "fairness"
   | "rea"
   | "integrity"
+  | "memory"
+  | "diagnostics"
   | "config";
+
+export interface PredictionSnapshot {
+  id: string;
+  target_round_id: string;
+  creation_ts: number;
+  data_snapshot_id: string;
+  max_observed_round_id: string;
+  model_version: string;
+  digit_probabilities_json: string;
+  color_indicators_json: string;
+  baseline_probabilities_json: string;
+  leading_color: string;
+  leading_prob: number;
+  status: "PENDING" | "SETTLED" | "INVALIDATED";
+  actual_digit: number | null;
+  actual_color: string | null;
+  evaluated_outcome: "CORRECT" | "INCORRECT" | null;
+  brier_loss: number | null;
+  log_loss: number | null;
+  error_diagnosis: string | null;
+  evaluation_ts: number | null;
+  created_at: number;
+}
+
+export interface ResearchMemoryEntry {
+  id: string;
+  round_id: string;
+  memory_type: "FAILURE_DIAGNOSIS" | "SUCCESS_ANALYSIS" | "REGIME_SHIFT" | "CALIBRATION_UPDATE" | "DATA_QUALITY_INCIDENT";
+  headline: string;
+  detail_json: string;
+  brier_impact: number | null;
+  timestamp: number;
+}
+
+export interface ObservationSyncEvent {
+  id?: number;
+  source_type: string;
+  event_name: string;
+  round_id: string;
+  observed_countdown: number | null;
+  observed_digit: number | null;
+  observed_color: string | null;
+  raw_payload_json: string | null;
+  latency_ms: number | null;
+  received_at: number;
+}
+
+export interface ConnectionTelemetry {
+  connection_state: string;
+  target_url: string;
+  active_source: string;
+  last_event_ts: number;
+  measured_round_duration_secs: number | null;
+  status_notes: string;
+  updated_at: number;
+}
+
+export interface SystemDiagnosticsPayload {
+  connection_state: string;
+  source_active: string;
+  last_sync_time: number;
+  is_feed_stale: boolean;
+  measured_round_duration_secs: number;
+  total_rounds_in_db: number;
+  total_prediction_snapshots: number;
+  pending_predictions_count: number;
+  settled_predictions_count: number;
+  total_memories_stored: number;
+  recent_sync_events: ObservationSyncEvent[];
+  recent_memories: ResearchMemoryEntry[];
+  data_integrity_alerts: string[];
+}
+
+export interface BrowserSyncRequest {
+  event_name: string;
+  round_id: string;
+  countdown?: number;
+  digit?: number;
+  color?: string;
+  raw_data?: any;
+  client_ts?: number;
+}

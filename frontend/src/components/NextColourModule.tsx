@@ -27,11 +27,15 @@ import {
   NextColourForecast,
   ObservationStatus,
   PaperPredictionScore,
+  PredictionSnapshot,
+  SystemDiagnosticsPayload,
 } from "../types";
 import {
   fetchAdvancedModels,
+  fetchLatestPrediction,
   fetchNextColourForecast,
   fetchObservationStatus,
+  fetchSystemDiagnostics,
 } from "../api";
 
 interface NextColourModuleProps {
@@ -48,20 +52,26 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
   const [forecast, setForecast] = useState<NextColourForecast | null>(null);
   const [obsStatus, setObsStatus] = useState<ObservationStatus | null>(null);
   const [advancedData, setAdvancedData] = useState<AdvancedOptimizationPayload | null>(null);
+  const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsPayload | null>(null);
+  const [latestSnapshot, setLatestSnapshot] = useState<PredictionSnapshot | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string>("MARKOV_2ND_ORDER");
   const [loading, setLoading] = useState(true);
   const [showObsModal, setShowObsModal] = useState(false);
 
   const loadData = async () => {
     try {
-      const [fData, oData, aData] = await Promise.all([
+      const [fData, oData, aData, dData, sData] = await Promise.all([
         fetchNextColourForecast(),
         fetchObservationStatus(),
         fetchAdvancedModels(),
+        fetchSystemDiagnostics().catch(() => null),
+        fetchLatestPrediction().catch(() => null),
       ]);
       setForecast(fData);
       setObsStatus(oData);
       setAdvancedData(aData);
+      if (dData) setDiagnostics(dData);
+      if (sData) setLatestSnapshot(sData);
       if (aData && aData.models_ranked.length > 0 && !selectedModelId) {
         setSelectedModelId(aData.models_ranked[0].model_id);
       }
@@ -168,11 +178,25 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           {/* Observation Telemetry Pill */}
           <button
             onClick={() => setShowObsModal(true)}
-            className="flex items-center space-x-2 px-3 py-1.5 rounded-lg border text-xs font-mono transition-colors bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20"
+            className={`flex items-center space-x-2 px-3 py-1.5 rounded-lg border text-xs font-mono transition-colors ${
+              diagnostics?.connection_state === "CONNECTED"
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20"
+                : diagnostics?.connection_state === "SYNCING"
+                ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/20"
+                : "bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20"
+            }`}
           >
-            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-            <span>OBSERVATION: SESSION TOKEN BOUNDARY</span>
-            <Info className="w-3.5 h-3.5 ml-1 text-amber-400/80" />
+            <span
+              className={`w-2 h-2 rounded-full ${
+                diagnostics?.connection_state === "CONNECTED"
+                  ? "bg-emerald-400 animate-pulse"
+                  : "bg-amber-400 animate-pulse"
+              }`}
+            />
+            <span>
+              SOURCE: {diagnostics ? `${diagnostics.connection_state} (${diagnostics.source_active})` : "SESSION TOKEN BOUNDARY"}
+            </span>
+            <Info className="w-3.5 h-3.5 ml-1 opacity-80" />
           </button>
 
           {/* Model Status Badge */}
@@ -332,6 +356,31 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                 </span>
               </div>
             </div>
+
+            {/* Persistent Snapshot Telemetry */}
+            {latestSnapshot && (
+              <div className="p-3 rounded-lg bg-purple-950/20 border border-purple-500/30 space-y-1.5 text-xs font-mono text-left">
+                <div className="flex justify-between items-center text-slate-400">
+                  <span className="text-[10px] text-purple-300 font-bold uppercase">Frozen Ledger Snapshot</span>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                    {latestSnapshot.status}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Target Round:</span>
+                  <span className="font-semibold text-purple-300">#{latestSnapshot.target_round_id}</span>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>Frozen Pick:</span>
+                  <span className="font-bold text-slate-100">{latestSnapshot.leading_color} ({(latestSnapshot.leading_prob * 100).toFixed(1)}%)</span>
+                </div>
+                {latestSnapshot.error_diagnosis && (
+                  <div className="mt-1 pt-1 border-t border-purple-800/40 text-[10px] text-slate-400 line-clamp-2">
+                    {latestSnapshot.error_diagnosis}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Epistemic Risk Warning Banner */}
