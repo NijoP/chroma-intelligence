@@ -6,23 +6,47 @@
     location.hostname === "1x-bet-indian.com";
   const isIframe = window !== window.top;
 
-  // Remain completely dormant on ordinary top-level sites.
-  // Inside iframes, background.js enforces that sender.tab.url is indian.1xbet.com or 1x-bet-indian.com.
+  // Ignore non-1xBet top pages and noisy ad/analytics iframes
   if (!isTopAuthorized && !isIframe) return;
+  if (
+    isIframe &&
+    /(doubleclick\.net|yandex\.|google|facebook|suphelper\.top|cloudflareinsights)/i.test(
+      location.hostname
+    )
+  ) {
+    return;
+  }
   if (window.__chromaMainHookInstalled) return;
   window.__chromaMainHookInstalled = true;
 
   const SENSITIVE_RE =
-    /(token|auth|cookie|sess|pass|secret|balance|credit|wallet|uid|userid|account|email|phone|mobile)/i;
+    /(token|auth|cookie|sess|ssokey|pass|secret|balance|credit|wallet|uid|userid|account|email|phone|mobile|sig)/i;
+
+  function redactUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    try {
+      const u = new URL(rawUrl, location.href);
+      for (const k of Array.from(u.searchParams.keys())) {
+        if (SENSITIVE_RE.test(k)) {
+          u.searchParams.set(k, "REDACTED");
+        }
+      }
+      return u.toString().slice(0, 300);
+    } catch {
+      return rawUrl
+        .replace(/([?&](?:ssoKey|token|auth|sig|key|sid)=)[^&#]+/gi, "$1REDACTED")
+        .slice(0, 300);
+    }
+  }
 
   function sanitize(value, depth) {
-    if (depth > 4 || value === null || value === undefined) return value;
+    if (depth > 6 || value === null || value === undefined) return value;
     if (typeof value === "string") {
       return value.length > 300 ? value.slice(0, 300) + "..." : value;
     }
     if (typeof value !== "object") return value;
     if (Array.isArray(value)) {
-      return value.slice(0, 20).map((item) => sanitize(item, depth + 1));
+      return value.slice(0, 25).map((item) => sanitize(item, depth + 1));
     }
     const out = {};
     for (const [k, v] of Object.entries(value)) {
@@ -55,7 +79,7 @@
               : undefined,
           color: payload.color || undefined,
           frame_origin: location.origin,
-          frame_url: location.href,
+          frame_url: redactUrl(location.href),
           is_iframe: isIframe,
           raw_data: sanitize(payload.raw_data || {}, 0),
           client_ts: Date.now(),
@@ -63,6 +87,103 @@
         "*"
       );
     } catch (_) {}
+  }
+
+  // Generic schema-less Protobuf wire-format decoder (for JILI binary WebSocket frames)
+  function readVarint(bytes, pos) {
+    let val = 0n;
+    let shift = 0n;
+    let i = pos;
+    while (i < bytes.length && i - pos < 10) {
+      const b = BigInt(bytes[i]);
+      val |= (b & 0x7fn) << shift;
+      i += 1;
+      if ((b & 0x80n) === 0n) {
+        const asNum = val <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(val) : val.toString();
+        return { value: asNum, next: i };
+      }
+      shift += 7n;
+    }
+    return null;
+  }
+
+  function decodeProtoMessage(bytes, depth) {
+    if (depth > 4 || !bytes || bytes.length === 0) return null;
+    const result = {};
+    let pos = 0;
+    let fieldCount = 0;
+    while (pos < bytes.length && fieldCount < 60) {
+      const tag = readVarint(bytes, pos);
+      if (!tag || typeof tag.value !== "number" || tag.value <= 0) return null;
+      pos = tag.next;
+      const fieldNum = tag.value >>> 3;
+      const wireType = tag.value & 0x07;
+      if (fieldNum === 0 || fieldNum > 1000) return null;
+      const key = "f" + fieldNum;
+      let val;
+
+      if (wireType === 0) {
+        const v = readVarint(bytes, pos);
+        if (!v) return null;
+        pos = v.next;
+        val = v.value;
+      } else if (wireType === 1) {
+        if (pos + 8 > bytes.length) return null;
+        const dv = new DataView(bytes.buffer, bytes.byteOffset + pos, 8);
+        val = dv.getFloat64(0, true);
+        pos += 8;
+      } else if (wireType === 2) {
+        const lenInfo = readVarint(bytes, pos);
+        if (!lenInfo || typeof lenInfo.value !== "number" || lenInfo.value < 0) return null;
+        pos = lenInfo.next;
+        const len = lenInfo.value;
+        if (pos + len > bytes.length) return null;
+        const slice = bytes.subarray(pos, pos + len);
+        pos += len;
+
+        // Try nested message first (only if >= 2 bytes and parses cleanly to end)
+        const nested = len >= 2 && len <= 1200 ? decodeProtoMessage(slice, depth + 1) : null;
+        if (nested && Object.keys(nested).length > 0) {
+          val = nested;
+        } else {
+          const decoded = new TextDecoder("utf-8", { fatal: false }).decode(slice);
+          const printableRatio =
+            decoded.length > 0
+              ? (decoded.match(/[\x20-\x7e]/g) || []).length / decoded.length
+              : 0;
+          if (printableRatio > 0.85 && decoded.length > 0) {
+            val = decoded.slice(0, 120);
+          } else {
+            val =
+              "bytes[" +
+              len +
+              "]:" +
+              Array.from(slice.slice(0, 24))
+                .map((b) => b.toString(16).padStart(2, "0"))
+                .join(" ");
+          }
+        }
+      } else if (wireType === 5) {
+        if (pos + 4 > bytes.length) return null;
+        const dv = new DataView(bytes.buffer, bytes.byteOffset + pos, 4);
+        val = dv.getFloat32(0, true);
+        pos += 4;
+      } else {
+        return null;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(result, key)) {
+        if (Array.isArray(result[key])) {
+          if (result[key].length < 15) result[key].push(val);
+        } else {
+          result[key] = [result[key], val];
+        }
+      } else {
+        result[key] = val;
+      }
+      fieldCount += 1;
+    }
+    return pos === bytes.length ? result : null;
   }
 
   function findFirstKey(obj, candidates, depth) {
@@ -88,6 +209,7 @@
   function inspectStructuredPayload(obj, transport, endpointUrl) {
     if (!obj || typeof obj !== "object") return;
 
+    const cleanEndpoint = redactUrl(endpointUrl);
     const rawRound = findFirstKey(
       obj,
       ["roundId", "round_id", "period", "issue", "qishu", "drawId", "roundNo", "gameNo", "round"],
@@ -116,12 +238,19 @@
 
     if (roundId && parsedDigit !== undefined && lastSettledRound !== roundId) {
       lastSettledRound = roundId;
-      const color = parsedDigit === 0 ? "RED+VIOLET" : parsedDigit === 5 ? "GREEN+VIOLET" : parsedDigit % 2 === 0 ? "RED" : "GREEN";
+      const color =
+        parsedDigit === 0
+          ? "RED+VIOLET"
+          : parsedDigit === 5
+          ? "GREEN+VIOLET"
+          : parsedDigit % 2 === 0
+          ? "RED"
+          : "GREEN";
       postToRelay("ROUND_SETTLED", {
         round_id: roundId,
         digit: parsedDigit,
         color,
-        raw_data: { transport, endpoint: endpointUrl, frame_keys: Object.keys(obj).slice(0, 15) },
+        raw_data: { transport, endpoint: cleanEndpoint, frame_keys: Object.keys(obj).slice(0, 15) },
       });
       return;
     }
@@ -133,21 +262,20 @@
         postToRelay("COUNTDOWN_TICK", {
           round_id: roundId,
           countdown: parsedCountdown,
-          raw_data: { transport, endpoint: endpointUrl },
+          raw_data: { transport, endpoint: cleanEndpoint },
         });
       }
       return;
     }
 
-    // Throttled probe for non-standard schemas inside the game frame so format can be verified
     const now = Date.now();
-    if (isIframe && now - lastProbeAt > 5000) {
+    if (isIframe && now - lastProbeAt > 250) {
       lastProbeAt = now;
       postToRelay("BRIDGE_PROBE", {
         round_id: roundId || "PROBE_FRAME",
         raw_data: {
           transport,
-          endpoint: endpointUrl,
+          endpoint: cleanEndpoint,
           keys: Array.isArray(obj) ? "array:" + obj.length : Object.keys(obj).slice(0, 20),
           sample: sanitize(obj, 0),
         },
@@ -158,7 +286,6 @@
   function decodeAndInspectText(text, transport, endpointUrl) {
     if (!text || typeof text !== "string") return;
     let trimmed = text.trim();
-    // Strip Socket.IO framing prefix like "42[...]" or "42/nsp,[...]"
     const sioMatch = trimmed.match(/^\d+(?:\/[^,]+,)?(\[.*\]|\{.*\})$/s);
     if (sioMatch) trimmed = sioMatch[1];
 
@@ -179,11 +306,15 @@
     }
 
     const now = Date.now();
-    if (isIframe && now - lastProbeAt > 5000 && trimmed.length > 0) {
+    if (isIframe && now - lastProbeAt > 500 && trimmed.length > 4) {
       lastProbeAt = now;
       postToRelay("BRIDGE_PROBE", {
         round_id: "PROBE_TEXT",
-        raw_data: { transport, endpoint: endpointUrl, text_preview: trimmed.slice(0, 180) },
+        raw_data: {
+          transport,
+          endpoint: redactUrl(endpointUrl),
+          text_preview: trimmed.slice(0, 180),
+        },
       });
     }
   }
@@ -191,29 +322,32 @@
   function inspectBinary(buf, transport, endpointUrl) {
     try {
       const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+      // Ignore <= 4 byte heartbeat pings completely
+      if (bytes.length <= 4) return;
+
       const decoder = new TextDecoder("utf-8", { fatal: false });
       const decoded = decoder.decode(bytes);
-      // Check if UTF-8 JSON or Socket.IO text is inside
       const jsonIdx = decoded.indexOf("{");
-      if (jsonIdx !== -1) {
+      if (jsonIdx !== -1 && (decoded.includes('":') || decoded.includes("':"))) {
         decodeAndInspectText(decoded.slice(jsonIdx), transport + ":bin", endpointUrl);
         return;
       }
+
+      const proto = decodeProtoMessage(bytes, 0);
       const now = Date.now();
-      if (isIframe && now - lastProbeAt > 5000 && bytes.length > 0) {
+      if (isIframe && now - lastProbeAt > 150) {
         lastProbeAt = now;
-        const hexPreview = Array.from(bytes.slice(0, 32))
+        const hexPreview = Array.from(bytes.slice(0, 96))
           .map((b) => b.toString(16).padStart(2, "0"))
           .join(" ");
-        const ascii = decoded.replace(/[^\x20-\x7e]/g, ".");
         postToRelay("BRIDGE_PROBE", {
-          round_id: "PROBE_BIN",
+          round_id: "PROBE_PROTO",
           raw_data: {
-            transport: transport + ":bin",
-            endpoint: endpointUrl,
+            transport: transport + ":proto",
+            endpoint: redactUrl(endpointUrl),
             byte_len: bytes.length,
+            proto: proto || null,
             hex_prefix: hexPreview,
-            ascii_preview: ascii.slice(0, 120),
           },
         });
       }
@@ -260,7 +394,6 @@
     window.WebSocket = HookedWebSocket;
   }
 
-  // Also hook WebSocket.prototype.send for already-created instances
   const origSend = NativeWebSocket && NativeWebSocket.prototype && NativeWebSocket.prototype.send;
   if (origSend && !origSend.__chromaWrapped) {
     const wrappedSend = function (...args) {
@@ -279,7 +412,7 @@
     NativeWebSocket.prototype.send = wrappedSend;
   }
 
-  // Passively inspect JSON fetch responses inside the game/host page
+  // Passively inspect fetch responses (JSON or binary) inside the game iframe
   const origFetch = window.fetch;
   if (origFetch && !origFetch.__chromaWrapped) {
     const wrappedFetch = function (input, init) {
@@ -291,12 +424,10 @@
             if (!res || typeof res.clone !== "function") return;
             if (reqUrl.includes("127.0.0.1:3001") || reqUrl.includes("localhost:3001")) return;
             const ct = (res.headers && res.headers.get("content-type")) || "";
-            if (ct.includes("json") || reqUrl.toLowerCase().includes("round") || reqUrl.toLowerCase().includes("game")) {
-              res
-                .clone()
-                .text()
-                .then((txt) => decodeAndInspectText(txt, "fetch", reqUrl))
-                .catch(() => {});
+            if (ct.includes("json")) {
+              res.clone().text().then((txt) => decodeAndInspectText(txt, "fetch", reqUrl)).catch(() => {});
+            } else if (isIframe && (ct.includes("octet-stream") || ct.includes("protobuf") || reqUrl.includes("prospernest"))) {
+              res.clone().arrayBuffer().then((buf) => inspectBinary(buf, "fetch", reqUrl)).catch(() => {});
             }
           } catch (_) {}
         })
@@ -329,6 +460,8 @@
               if (txt.startsWith("{") || txt.startsWith("[")) {
                 decodeAndInspectText(txt, "xhr", url);
               }
+            } else if (this.responseType === "arraybuffer" && this.response && isIframe && url.includes("prospernest")) {
+              inspectBinary(this.response, "xhr", url);
             }
           } catch (_) {}
         });
@@ -337,7 +470,6 @@
     };
   }
 
-  // Notify relay that extension hook attached cleanly in this frame
   postToRelay("BRIDGE_ATTACHED", {
     round_id: isIframe ? "IFRAME_ATTACHED" : "TOP_ATTACHED",
     raw_data: {

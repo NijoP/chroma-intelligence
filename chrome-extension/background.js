@@ -18,6 +18,20 @@ const bridgeState = {
   lastUpdatedAt: null,
 };
 
+function redactSensitiveParams(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    for (const k of Array.from(u.searchParams.keys())) {
+      if (/(token|auth|cookie|sess|ssokey|pass|secret|uid|sig|key)/i.test(k)) {
+        u.searchParams.set(k, "REDACTED");
+      }
+    }
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 function getOriginSafe(rawUrl) {
   try {
     return new URL(rawUrl).origin;
@@ -47,7 +61,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   const p = message.payload || {};
-  const frameUrl = sender && sender.url ? sender.url : p.frame_url || tabUrl;
+  const rawFrameUrl = sender && sender.url ? sender.url : p.frame_url || tabUrl;
+  const frameUrl = redactSensitiveParams(rawFrameUrl);
   const frameOrigin = getOriginSafe(frameUrl);
 
   bridgeState.lastTabOrigin = tabOrigin;
