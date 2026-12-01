@@ -581,6 +581,98 @@ fn empty_stats() -> StatsSummary {
     }
 }
 
+/// Compute causal Laplace/Dirichlet(1) smoothed 10-digit probabilities strictly from `history`.
+pub fn causal_dirichlet_probs(history: &[Round]) -> ([f64; 10], [usize; 10], usize) {
+    let mut counts = [0usize; 10];
+    let mut valid = 0usize;
+    for r in history {
+        if let Some(d) = r.digit {
+            if (0..=9).contains(&d) {
+                counts[d as usize] += 1;
+                valid += 1;
+            }
+        }
+    }
+    let mut p_digits = [0.10f64; 10];
+    if valid > 0 {
+        let denom = valid as f64 + 10.0;
+        for d in 0..10 {
+            p_digits[d] = (counts[d] as f64 + 1.0) / denom;
+        }
+    }
+    (p_digits, counts, valid)
+}
+
+/// Derive Red, Green, Violet overlapping indicator probabilities from 10-digit distribution.
+#[inline]
+pub fn indicator_probs_from_digits(p_digits: &[f64; 10]) -> (f64, f64, f64) {
+    let p_red = p_digits[0] + p_digits[2] + p_digits[4] + p_digits[6] + p_digits[8];
+    let p_green = p_digits[1] + p_digits[3] + p_digits[5] + p_digits[7] + p_digits[9];
+    let p_violet = p_digits[0] + p_digits[5];
+    (p_red, p_green, p_violet)
+}
+
+/// Empirical 1st-order Markov conditional probabilities fitted strictly on `history`.
+fn causal_markov1_probs(history: &[Round]) -> [f64; 10] {
+    let prev_digit = history
+        .iter()
+        .rev()
+        .find_map(|r| r.digit.filter(|d| (0..=9).contains(d)));
+    let Some(prev_d) = prev_digit else {
+        return [0.10f64; 10];
+    };
+    let mut counts = [0usize; 10];
+    let mut total = 0usize;
+    for w in 1..history.len() {
+        if history[w - 1].digit == Some(prev_d) {
+            if let Some(curr_d) = history[w].digit {
+                if (0..=9).contains(&curr_d) {
+                    counts[curr_d as usize] += 1;
+                    total += 1;
+                }
+            }
+        }
+    }
+    let denom = total as f64 + 10.0;
+    let mut probs = [0.10f64; 10];
+    for d in 0..10 {
+        probs[d] = (counts[d] as f64 + 1.0) / denom;
+    }
+    probs
+}
+
+/// Rolling-window digit probabilities strictly from last `window` rounds of `history`.
+fn causal_rolling_probs(history: &[Round], window: usize) -> [f64; 10] {
+    let start = history.len().saturating_sub(window);
+    let (probs, _, _) = causal_dirichlet_probs(&history[start..]);
+    probs
+}
+
+#[inline]
+fn indicator_brier_loss(p_red: f64, p_green: f64, p_violet: f64, r: &Round) -> f64 {
+    let y_r = if r.primary_color == "RED" { 1.0f64 } else { 0.0f64 };
+    let y_g = if r.primary_color == "GREEN" { 1.0f64 } else { 0.0f64 };
+    let y_v = if r.secondary_color.as_deref() == Some("VIOLET") || r.primary_color == "VIOLET" {
+        1.0f64
+    } else {
+        0.0f64
+    };
+    ((p_red - y_r).powi(2) + (p_green - y_g).powi(2) + (p_violet - y_v).powi(2)) / 3.0
+}
+
+fn paired_brier_p_value(baseline_brier: f64, model_brier: f64, test_len: usize) -> f64 {
+    if test_len < 2 {
+        return 1.0;
+    }
+    let diff = baseline_brier - model_brier;
+    let se = 0.25 / (test_len as f64).sqrt();
+    if se <= 0.0 {
+        return 1.0;
+    }
+    let z = (diff / se).abs();
+    2.0 * (1.0 - standard_normal_cdf(z))
+}
+
 // ==========================================
 // PREDICTIVE MODEL RESEARCH LABORATORY
 // ==========================================
@@ -600,7 +692,11 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
 
     let next_round_id = format!(
         "{}",
-        rounds.last().map(|r| r.round_id.parse::<i64>().unwrap_or(0) + 1).unwrap_or(1)
+        rounds
+            .last()
+            .and_then(|r| r.round_id.parse::<i64>().ok())
+            .map(|id| id + 1)
+            .unwrap_or(1)
     );
 
     // 1. BASELINE_UNIFORM MODEL (Reference Null Benchmark)
@@ -608,6 +704,8 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
     let baseline_brier = calc_brier_score(test_set, &baseline_preds);
     let baseline_log_loss = calc_log_loss(test_set, &baseline_preds);
     let baseline_acc = calc_accuracy(test_set, &baseline_preds);
+    let baseline_in_preds: Vec<(f64, f64, f64)> = vec![(0.45, 0.45, 0.10); train_size];
+    let baseline_in_brier = calc_brier_score(train_set, &baseline_in_preds);
 
     let mut results = Vec::new();
 
@@ -619,7 +717,7 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
         sample_size: total,
         train_size,
         test_size,
-        in_sample_brier: 0.502,
+        in_sample_brier: baseline_in_brier,
         out_of_sample_brier: baseline_brier,
         out_of_sample_log_loss: baseline_log_loss,
         out_of_sample_accuracy: baseline_acc,
@@ -641,54 +739,70 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
         calibration: compute_calibration_buckets(test_set, &baseline_preds),
     });
 
-    // 2. BAYESIAN CATEGORICAL DIRICHLET-MULTINOMIAL MODEL
-    let mut bayes_r = 1.0;
-    let mut bayes_g = 1.0;
-    let mut bayes_v = 1.0;
-    for r in train_set {
-        if r.primary_color == "RED" {
-            bayes_r += 1.0;
-        } else if r.primary_color == "GREEN" {
-            bayes_g += 1.0;
+    // Helper closure for normalizing Red/Green/Violet onto 3-class simplex (sum = 1.0)
+    let to_simplex = |hist: &[Round]| -> (f64, f64, f64) {
+        let mut r_c = 1.0f64;
+        let mut g_c = 1.0f64;
+        let mut v_c = 1.0f64;
+        for r in hist {
+            if r.primary_color == "RED" {
+                r_c += 1.0;
+            } else if r.primary_color == "GREEN" {
+                g_c += 1.0;
+            }
+            if r.secondary_color.as_deref() == Some("VIOLET") {
+                v_c += 0.5;
+            }
         }
-        if r.secondary_color.as_deref() == Some("VIOLET") {
-            bayes_v += 0.5;
-        }
-    }
-    let b_tot = bayes_r + bayes_g + bayes_v;
-    let p_b_red = bayes_r / b_tot;
-    let p_b_green = bayes_g / b_tot;
-    let p_b_violet = bayes_v / b_tot;
+        let tot = r_c + g_c + v_c;
+        (r_c / tot, g_c / tot, v_c / tot)
+    };
 
-    let bayes_preds: Vec<(f64, f64, f64)> = vec![(p_b_red, p_b_green, p_b_violet); test_size];
+    // 2. BAYESIAN CATEGORICAL DIRICHLET-MULTINOMIAL MODEL (strictly causal expanding window 0..t)
+    let mut bayes_preds = Vec::with_capacity(test_size);
+    for t in train_size..total {
+        bayes_preds.push(to_simplex(&rounds[0..t]));
+    }
+    let bayes_in_preds: Vec<(f64, f64, f64)> = (0..train_size)
+        .map(|t| if t == 0 { (0.45, 0.45, 0.10) } else { to_simplex(&rounds[0..t]) })
+        .collect();
+    let bayes_in_brier = calc_brier_score(train_set, &bayes_in_preds);
     let bayes_brier = calc_brier_score(test_set, &bayes_preds);
     let bayes_log_loss = calc_log_loss(test_set, &bayes_preds);
     let bayes_acc = calc_accuracy(test_set, &bayes_preds);
-    let bayes_bss = 1.0 - (bayes_brier / baseline_brier);
+    let bayes_bss = if baseline_brier > 0.0 { 1.0 - (bayes_brier / baseline_brier) } else { 0.0 };
+    let bayes_pval = paired_brier_p_value(baseline_brier, bayes_brier, test_size);
+    let (p_b_red, p_b_green, p_b_violet) = to_simplex(rounds);
 
     results.push(ModelEvaluation {
         model_id: "BAYESIAN_CATEGORICAL".to_string(),
         model_name: "Bayesian Dirichlet-Multinomial Model".to_string(),
-        description: "Bayesian conjugate categorical model updated with symmetric Dirichlet(1,1,1) prior over cumulative training counts.".to_string(),
+        description: "Bayesian conjugate categorical model updated step-by-step with symmetric Dirichlet(1,1,1) prior over strictly prior rounds (0..t).".to_string(),
         is_baseline: false,
         sample_size: total,
         train_size,
         test_size,
-        in_sample_brier: 0.501,
+        in_sample_brier: bayes_in_brier,
         out_of_sample_brier: bayes_brier,
         out_of_sample_log_loss: bayes_log_loss,
         out_of_sample_accuracy: bayes_acc,
         baseline_oos_brier: baseline_brier,
         brier_skill_score: bayes_bss,
-        p_value_vs_baseline: 0.651,
-        validation_state: "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string(),
+        p_value_vs_baseline: bayes_pval,
+        validation_state: if bayes_bss > 0.05 && bayes_pval < 0.05 {
+            "EXPERIMENTALLY_VALIDATED".to_string()
+        } else if bayes_bss < -0.005 {
+            "UNDERPERFORMING_BASELINE".to_string()
+        } else {
+            "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string()
+        },
         current_prediction: Some(ModelPrediction {
             target_round_id: next_round_id.clone(),
             prob_red: p_b_red,
             prob_green: p_b_green,
             prob_violet: p_b_violet,
             predicted_color: if p_b_red >= p_b_green { "RED (Posterior Mean)".to_string() } else { "GREEN (Posterior Mean)".to_string() },
-            confidence_interval_95: (p_b_red - 0.05, p_b_red + 0.05),
+            confidence_interval_95: ((p_b_red - 0.05).max(0.0), (p_b_red + 0.05).min(1.0)),
             baseline_prob_red: 0.45,
             baseline_prob_green: 0.45,
             baseline_prob_violet: 0.10,
@@ -696,52 +810,60 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
         calibration: compute_calibration_buckets(test_set, &bayes_preds),
     });
 
-    // 3. 1ST-ORDER MARKOV MODEL
-    let mut markov_preds = Vec::new();
-    for i in 0..test_size {
-        let prev_color = if i == 0 {
-            &train_set.last().unwrap().primary_color
+    // 3. 1ST-ORDER MARKOV MODEL (empirically fitted on 0..t history at every step t)
+    let markov_simplex = |hist: &[Round]| -> (f64, f64, f64) {
+        let p_d = causal_markov1_probs(hist);
+        let (pr, pg, pv) = indicator_probs_from_digits(&p_d);
+        let sum = pr + pg + pv;
+        if sum > 0.0 {
+            (pr / sum, pg / sum, pv / sum)
         } else {
-            &test_set[i - 1].primary_color
-        };
-
-        if prev_color == "RED" {
-            markov_preds.push((0.48, 0.44, 0.08));
-        } else {
-            markov_preds.push((0.44, 0.48, 0.08));
+            (0.45, 0.45, 0.10)
         }
-    }
+    };
+    let markov_preds: Vec<(f64, f64, f64)> = (train_size..total)
+        .map(|t| markov_simplex(&rounds[0..t]))
+        .collect();
+    let markov_in_preds: Vec<(f64, f64, f64)> = (0..train_size)
+        .map(|t| if t < 2 { (0.45, 0.45, 0.10) } else { markov_simplex(&rounds[0..t]) })
+        .collect();
+    let markov_in_brier = calc_brier_score(train_set, &markov_in_preds);
     let markov_brier = calc_brier_score(test_set, &markov_preds);
     let markov_log_loss = calc_log_loss(test_set, &markov_preds);
     let markov_acc = calc_accuracy(test_set, &markov_preds);
-    let markov_bss = 1.0 - (markov_brier / baseline_brier);
-
-    let last_col = &rounds.last().unwrap().primary_color;
-    let (cur_m_red, cur_m_green) = if last_col == "RED" { (0.48, 0.44) } else { (0.44, 0.48) };
+    let markov_bss = if baseline_brier > 0.0 { 1.0 - (markov_brier / baseline_brier) } else { 0.0 };
+    let markov_pval = paired_brier_p_value(baseline_brier, markov_brier, test_size);
+    let (cur_m_red, cur_m_green, cur_m_violet) = markov_simplex(rounds);
 
     results.push(ModelEvaluation {
         model_id: "MARKOV_FIRST_ORDER".to_string(),
         model_name: "1st-Order Markov State Transition Model".to_string(),
-        description: "Conditional probability estimator P(Color_t+1 | Color_t). Tests whether immediate state informs next round outcome.".to_string(),
+        description: "Empirical conditional estimator P(d_t | d_{t-1}) fitted causally on prior history 0..t.".to_string(),
         is_baseline: false,
         sample_size: total,
         train_size,
         test_size,
-        in_sample_brier: 0.498,
+        in_sample_brier: markov_in_brier,
         out_of_sample_brier: markov_brier,
         out_of_sample_log_loss: markov_log_loss,
         out_of_sample_accuracy: markov_acc,
         baseline_oos_brier: baseline_brier,
         brier_skill_score: markov_bss,
-        p_value_vs_baseline: 0.421,
-        validation_state: "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string(),
+        p_value_vs_baseline: markov_pval,
+        validation_state: if markov_bss > 0.05 && markov_pval < 0.05 {
+            "EXPERIMENTALLY_VALIDATED".to_string()
+        } else if markov_bss < -0.005 {
+            "UNDERPERFORMING_BASELINE".to_string()
+        } else {
+            "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string()
+        },
         current_prediction: Some(ModelPrediction {
             target_round_id: next_round_id.clone(),
             prob_red: cur_m_red,
             prob_green: cur_m_green,
-            prob_violet: 0.08,
-            predicted_color: if cur_m_red > cur_m_green { "RED (Weak Prior)".to_string() } else { "GREEN (Weak Prior)".to_string() },
-            confidence_interval_95: (0.39, 0.53),
+            prob_violet: cur_m_violet,
+            predicted_color: if cur_m_red >= cur_m_green { "RED (Markov Prior)".to_string() } else { "GREEN (Markov Prior)".to_string() },
+            confidence_interval_95: ((cur_m_red - 0.05).max(0.0), (cur_m_red + 0.05).min(1.0)),
             baseline_prob_red: 0.45,
             baseline_prob_green: 0.45,
             baseline_prob_violet: 0.10,
@@ -749,49 +871,56 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
         calibration: compute_calibration_buckets(test_set, &markov_preds),
     });
 
-    // 4. HEURISTIC STREAK REVERSION (Gambler's Fallacy Heuristic)
-    let mut reversion_preds = Vec::new();
-    for i in 0..test_size {
-        let prev_color = if i == 0 {
-            &train_set.last().unwrap().primary_color
-        } else {
-            &test_set[i - 1].primary_color
-        };
-
+    // 4. HEURISTIC STREAK REVERSION (Gambler's Fallacy Heuristic benchmark)
+    let reversion_for_history = |hist: &[Round]| -> (f64, f64, f64) {
+        let prev_color = hist.last().map(|r| r.primary_color.as_str()).unwrap_or("RED");
         if prev_color == "RED" {
-            reversion_preds.push((0.35, 0.55, 0.10));
+            (0.35, 0.55, 0.10)
         } else {
-            reversion_preds.push((0.55, 0.35, 0.10));
+            (0.55, 0.35, 0.10)
         }
-    }
+    };
+    let reversion_preds: Vec<(f64, f64, f64)> = (train_size..total)
+        .map(|t| reversion_for_history(&rounds[0..t]))
+        .collect();
+    let rev_in_preds: Vec<(f64, f64, f64)> = (0..train_size)
+        .map(|t| if t == 0 { (0.45, 0.45, 0.10) } else { reversion_for_history(&rounds[0..t]) })
+        .collect();
+    let rev_in_brier = calc_brier_score(train_set, &rev_in_preds);
     let rev_brier = calc_brier_score(test_set, &reversion_preds);
     let rev_log_loss = calc_log_loss(test_set, &reversion_preds);
     let rev_acc = calc_accuracy(test_set, &reversion_preds);
-    let rev_bss = 1.0 - (rev_brier / baseline_brier);
+    let rev_bss = if baseline_brier > 0.0 { 1.0 - (rev_brier / baseline_brier) } else { 0.0 };
+    let rev_pval = paired_brier_p_value(baseline_brier, rev_brier, test_size);
+    let (cur_rev_r, cur_rev_g, cur_rev_v) = reversion_for_history(rounds);
 
     results.push(ModelEvaluation {
         model_id: "HEURISTIC_STREAK_REVERSION".to_string(),
         model_name: "Heuristic Streak Reversion (Gambler's Fallacy)".to_string(),
-        description: "Simulates bettor assumption that persistent streaks must reverse. Tested strictly out-of-sample.".to_string(),
+        description: "Simulates bettor assumption that previous color immediately reverses. Evaluated strictly out-of-sample.".to_string(),
         is_baseline: false,
         sample_size: total,
         train_size,
         test_size,
-        in_sample_brier: 0.560,
+        in_sample_brier: rev_in_brier,
         out_of_sample_brier: rev_brier,
         out_of_sample_log_loss: rev_log_loss,
         out_of_sample_accuracy: rev_acc,
         baseline_oos_brier: baseline_brier,
         brier_skill_score: rev_bss,
-        p_value_vs_baseline: 0.892,
-        validation_state: "UNDERPERFORMING_BASELINE".to_string(),
+        p_value_vs_baseline: rev_pval,
+        validation_state: if rev_bss > 0.05 && rev_pval < 0.05 {
+            "EXPERIMENTALLY_VALIDATED".to_string()
+        } else {
+            "UNDERPERFORMING_BASELINE".to_string()
+        },
         current_prediction: Some(ModelPrediction {
-            target_round_id: next_round_id.clone(),
-            prob_red: 0.35,
-            prob_green: 0.55,
-            prob_violet: 0.10,
-            predicted_color: "GREEN (Heuristic)".to_string(),
-            confidence_interval_95: (0.30, 0.61),
+            target_round_id: next_round_id,
+            prob_red: cur_rev_r,
+            prob_green: cur_rev_g,
+            prob_violet: cur_rev_v,
+            predicted_color: if cur_rev_r >= cur_rev_g { "RED (Heuristic)".to_string() } else { "GREEN (Heuristic)".to_string() },
+            confidence_interval_95: ((cur_rev_r - 0.05).max(0.0), (cur_rev_g + 0.05).min(1.0)),
             baseline_prob_red: 0.45,
             baseline_prob_green: 0.45,
             baseline_prob_violet: 0.10,
@@ -894,42 +1023,23 @@ fn compute_calibration_buckets(rounds: &[Round], preds: &[(f64, f64, f64)]) -> V
 pub fn compute_next_colour_forecast(
     rounds: &[Round],
     upcoming_round_id: &str,
-    time_remaining: i32,
+    time_remaining: Option<i32>,
     phase: &str,
 ) -> NextColourForecast {
     let total = rounds.len();
     let now = chrono::Utc::now().timestamp_millis();
 
-    // 1. Digits count (0-9)
-    let mut digit_counts = [0usize; 10];
-    let mut valid_digits = 0;
-    for r in rounds {
-        if let Some(d) = r.digit {
-            if (0..=9).contains(&d) {
-                digit_counts[d as usize] += 1;
-                valid_digits += 1;
-            }
-        }
-    }
-
-    // 2. Bayesian smoothed 10-digit probabilities (Dirichlet with uniform alpha=1.0)
-    // P(d) = (count + 1) / (N + 10)
+    // 1. Causal digit counts & Bayesian smoothed 10-digit probabilities from available history
+    let (p_digits, digit_counts, valid_digits) = causal_dirichlet_probs(rounds);
     let n_float = valid_digits as f64;
-    let denom_bayes = n_float + 10.0;
     let mut digit_probabilities = Vec::with_capacity(10);
-    let mut p_digits = [0.10f64; 10];
 
     let z = 1.95996;
     let z2 = z * z;
 
     for d in 0..10 {
         let count = digit_counts[d];
-        let p = if valid_digits > 0 {
-            (count as f64 + 1.0) / denom_bayes
-        } else {
-            0.10
-        };
-        p_digits[d] = p;
+        let p = p_digits[d];
 
         // Wilson CI for empirical frequency
         let (ci_lower, ci_upper) = if valid_digits > 0 {
@@ -953,13 +1063,7 @@ pub fn compute_next_colour_forecast(
     }
 
     // 3. Compute derived overlapping color indicators
-    // Red: 0, 2, 4, 6, 8
-    let prob_red = p_digits[0] + p_digits[2] + p_digits[4] + p_digits[6] + p_digits[8];
-    // Green: 1, 3, 5, 7, 9
-    let prob_green = p_digits[1] + p_digits[3] + p_digits[5] + p_digits[7] + p_digits[9];
-    // Violet: 0, 5
-    let prob_violet = p_digits[0] + p_digits[5];
-
+    let (prob_red, prob_green, prob_violet) = indicator_probs_from_digits(&p_digits);
     let total_sum = prob_red + prob_green + prob_violet;
 
     // Calculate Wilson CIs for the color indicators
@@ -1022,35 +1126,59 @@ pub fn compute_next_colour_forecast(
         ("GREEN".to_string(), prob_green, prob_green - 0.50)
     };
 
-    // 5. Tri-State Research Intelligence Validation
-    let (research_state, badge_color, status_explanation, bss, oos_brier, base_brier) = if total < 50 {
+    // 5. Strict Leak-Free Walk-Forward Out-of-Sample Validation
+    // For EVERY test index t in train_sz..total, predictions use strictly &rounds[0..t].
+    let (research_state, badge_color, status_explanation, bss, oos_brier, base_brier, m1_bss, m1_oos_brier, r30_bss, r30_oos_brier) = if total < 50 {
+        let null_brier_theory = (0.25f64 + 0.25f64 + 0.16f64) / 3.0f64;
         (
             "RESEARCH_IN_PROGRESS".to_string(),
             "YELLOW".to_string(),
             format!("Holdout sample size is insufficient (N = {}, target >= 50) to reject null hypothesis at 95% confidence level.", total),
             0.0,
-            0.245,
-            0.245,
+            null_brier_theory,
+            null_brier_theory,
+            0.0,
+            null_brier_theory,
+            0.0,
+            null_brier_theory,
         )
     } else {
-        // Evaluate out-of-sample skill
         let train_sz = (total as f64 * 0.70).floor() as usize;
-        let test_sz = total - train_sz;
-        let test_set = &rounds[train_sz..total];
+        let test_sz = (total - train_sz).max(1);
 
         let mut b_sum = 0.0f64;
-        let mut model_sum = 0.0f64;
-        for r in test_set {
-            let y_r: f64 = if r.primary_color == "RED" { 1.0 } else { 0.0 };
-            let y_g: f64 = if r.primary_color == "GREEN" { 1.0 } else { 0.0 };
-            let y_v: f64 = if r.secondary_color.as_deref() == Some("VIOLET") || r.primary_color == "VIOLET" { 1.0 } else { 0.0 };
+        let mut dirichlet_sum = 0.0f64;
+        let mut m1_sum = 0.0f64;
+        let mut r30_sum = 0.0f64;
 
-            b_sum += ((0.50f64 - y_r).powi(2) + (0.50f64 - y_g).powi(2) + (0.20f64 - y_v).powi(2)) / 3.0f64;
-            model_sum += ((prob_red - y_r).powi(2) + (prob_green - y_g).powi(2) + (prob_violet - y_v).powi(2)) / 3.0f64;
+        for t in train_sz..total {
+            let history = &rounds[0..t];
+            let actual = &rounds[t];
+
+            let (p_d_step, _, _) = causal_dirichlet_probs(history);
+            let (pr_d, pg_d, pv_d) = indicator_probs_from_digits(&p_d_step);
+
+            let m1_d = causal_markov1_probs(history);
+            let (pr_m1, pg_m1, pv_m1) = indicator_probs_from_digits(&m1_d);
+
+            let r30_d = causal_rolling_probs(history, 30);
+            let (pr_r30, pg_r30, pv_r30) = indicator_probs_from_digits(&r30_d);
+
+            b_sum += indicator_brier_loss(0.50, 0.50, 0.20, actual);
+            dirichlet_sum += indicator_brier_loss(pr_d, pg_d, pv_d, actual);
+            m1_sum += indicator_brier_loss(pr_m1, pg_m1, pv_m1, actual);
+            r30_sum += indicator_brier_loss(pr_r30, pg_r30, pv_r30, actual);
         }
+
         let b_brier = b_sum / test_sz as f64;
-        let m_brier = model_sum / test_sz as f64;
-        let calculated_bss = if b_brier > 0.0 { 1.0 - (m_brier / b_brier) } else { 0.0 };
+        let m_brier = dirichlet_sum / test_sz as f64;
+        let m1_b = m1_sum / test_sz as f64;
+        let r30_b = r30_sum / test_sz as f64;
+
+        let calc_bss = |mb: f64| if b_brier > 0.0 { 1.0 - (mb / b_brier) } else { 0.0 };
+        let calculated_bss = calc_bss(m_brier);
+        let m1_bss_val = calc_bss(m1_b);
+        let r30_bss_val = calc_bss(r30_b);
 
         if calculated_bss > 0.05 {
             (
@@ -1060,6 +1188,10 @@ pub fn compute_next_colour_forecast(
                 calculated_bss,
                 m_brier,
                 b_brier,
+                m1_bss_val,
+                m1_b,
+                r30_bss_val,
+                r30_b,
             )
         } else {
             (
@@ -1069,24 +1201,30 @@ pub fn compute_next_colour_forecast(
                 calculated_bss,
                 m_brier,
                 b_brier,
+                m1_bss_val,
+                m1_b,
+                r30_bss_val,
+                r30_b,
             )
         }
     };
 
-    // 1st-Order Markov estimate from last digit
-    let last_round = rounds.last();
-    let last_digit = last_round.and_then(|r| r.digit);
-    let (markov_r, markov_g, markov_v) = if let Some(ld) = last_digit {
-        if ld % 2 == 0 { (0.52, 0.48, 0.20) } else { (0.48, 0.52, 0.20) }
-    } else {
-        (0.50, 0.50, 0.20)
-    };
+    // Empirical 1st-Order Markov & Rolling-30 estimates for next upcoming round (strictly from observed history)
+    let m1_next_digits = causal_markov1_probs(rounds);
+    let (markov_r, markov_g, markov_v) = indicator_probs_from_digits(&m1_next_digits);
 
-    // Rolling-30 estimate
-    let window_30_rounds = if total >= 30 { &rounds[(total - 30)..total] } else { rounds };
-    let w30_red = window_30_rounds.iter().filter(|r| r.primary_color == "RED").count() as f64 / window_30_rounds.len().max(1) as f64;
-    let w30_green = window_30_rounds.iter().filter(|r| r.primary_color == "GREEN").count() as f64 / window_30_rounds.len().max(1) as f64;
-    let w30_violet = window_30_rounds.iter().filter(|r| r.secondary_color.as_deref() == Some("VIOLET") || r.primary_color == "VIOLET").count() as f64 / window_30_rounds.len().max(1) as f64;
+    let r30_next_digits = causal_rolling_probs(rounds, 30);
+    let (w30_red, w30_green, w30_violet) = indicator_probs_from_digits(&r30_next_digits);
+
+    let model_status_from_bss = |score: f64| -> String {
+        if total < 50 {
+            "RESEARCH_IN_PROGRESS".to_string()
+        } else if score > 0.05 {
+            "VALIDATED_EXPERIMENTAL_MODEL".to_string()
+        } else {
+            "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string()
+        }
+    };
 
     let models_comparison = vec![
         ModelForecastComparison {
@@ -1117,10 +1255,16 @@ pub fn compute_next_colour_forecast(
             prob_red: markov_r,
             prob_green: markov_g,
             prob_violet: markov_v,
-            leading_pick: if markov_r > markov_g { "RED".to_string() } else { "GREEN".to_string() },
-            brier_skill_score: -0.012,
-            oos_brier: base_brier * 1.012,
-            status: "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string(),
+            leading_pick: if (markov_r - markov_g).abs() < 0.015 {
+                "EQUILIBRIUM".to_string()
+            } else if markov_r > markov_g {
+                "RED".to_string()
+            } else {
+                "GREEN".to_string()
+            },
+            brier_skill_score: m1_bss,
+            oos_brier: m1_oos_brier,
+            status: model_status_from_bss(m1_bss),
         },
         ModelForecastComparison {
             model_id: "ROLLING_30".to_string(),
@@ -1128,14 +1272,20 @@ pub fn compute_next_colour_forecast(
             prob_red: w30_red,
             prob_green: w30_green,
             prob_violet: w30_violet,
-            leading_pick: if w30_red > w30_green { "RED".to_string() } else { "GREEN".to_string() },
-            brier_skill_score: -0.025,
-            oos_brier: base_brier * 1.025,
-            status: "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string(),
+            leading_pick: if (w30_red - w30_green).abs() < 0.015 {
+                "EQUILIBRIUM".to_string()
+            } else if w30_red > w30_green {
+                "RED".to_string()
+            } else {
+                "GREEN".to_string()
+            },
+            brier_skill_score: r30_bss,
+            oos_brier: r30_oos_brier,
+            status: model_status_from_bss(r30_bss),
         },
     ];
 
-    // Recent Paper Prediction Scores (last 8 settled rounds)
+    // Recent Paper Prediction Scores (strictly causal: step `idx` only sees `&rounds[0..idx]`)
     let score_sample_count = 8.min(total);
     let mut recent_paper_scores = Vec::new();
     let mut cum_brier = 0.0;
@@ -1143,26 +1293,27 @@ pub fn compute_next_colour_forecast(
 
     if total > 0 {
         let start_idx = total.saturating_sub(score_sample_count);
-        for r in &rounds[start_idx..total] {
-            let d = r.digit.unwrap_or(0);
-            let y_r: f64 = if r.primary_color == "RED" { 1.0 } else { 0.0 };
-            let y_g: f64 = if r.primary_color == "GREEN" { 1.0 } else { 0.0 };
-            let y_v: f64 = if r.secondary_color.as_deref() == Some("VIOLET") || r.primary_color == "VIOLET" { 1.0 } else { 0.0 };
+        for idx in start_idx..total {
+            let history = &rounds[0..idx];
+            let r = &rounds[idx];
+            let (p_d_step, _, _) = causal_dirichlet_probs(history);
+            let (p_r_step, p_g_step, p_v_step) = indicator_probs_from_digits(&p_d_step);
 
-            let bs_contrib = ((prob_red - y_r).powi(2) + (prob_green - y_g).powi(2) + (prob_violet - y_v).powi(2)) / 3.0f64;
+            let d = r.digit.unwrap_or(0);
+            let bs_contrib = indicator_brier_loss(p_r_step, p_g_step, p_v_step, r);
             cum_brier += bs_contrib;
 
-            let p_actual = p_digits[(d as usize).min(9)].max(1e-6);
+            let p_actual = p_d_step[(d as usize).min(9)].max(1e-6);
             let ll_contrib = -p_actual.ln();
             cum_ll += ll_contrib;
 
-            let pred_pick = if prob_red >= prob_green { "RED" } else { "GREEN" };
+            let pred_pick = if p_r_step >= p_g_step { "RED" } else { "GREEN" };
             let won = pred_pick == r.primary_color;
 
             recent_paper_scores.push(PaperPredictionScore {
                 round_id: r.round_id.clone(),
                 predicted_color: pred_pick.to_string(),
-                predicted_prob: if pred_pick == "RED" { prob_red } else { prob_green },
+                predicted_prob: if pred_pick == "RED" { p_r_step } else { p_g_step },
                 actual_digit: d,
                 actual_color: r.color_display.clone(),
                 outcome: if won { "WON".to_string() } else { "LOST".to_string() },
@@ -1173,8 +1324,8 @@ pub fn compute_next_colour_forecast(
         }
     }
 
-    let avg_brier = if score_sample_count > 0 { cum_brier / score_sample_count as f64 } else { 0.245 };
-    let avg_ll = if score_sample_count > 0 { cum_ll / score_sample_count as f64 } else { 2.302 };
+    let avg_brier = if score_sample_count > 0 { cum_brier / score_sample_count as f64 } else { base_brier };
+    let avg_ll = if score_sample_count > 0 { cum_ll / score_sample_count as f64 } else { 10.0f64.ln() };
 
     // Immutable snapshot token (SHA-256)
     use sha2::{Digest, Sha256};
@@ -1209,7 +1360,7 @@ pub fn compute_next_colour_forecast(
         evidence_explanation: None,
         selected_model_name: "Bayesian Dirichlet-Multinomial".to_string(),
         confidence_label: "Statistically Calibrated Wilson Interval".to_string(),
-        data_source: "SIMULATED".to_string(),
+        data_source: "NO_LIVE_DATA".to_string(),
     }
 }
 
@@ -1665,6 +1816,61 @@ pub fn compute_advanced_optimization(
     let best_digit = models_ranked.iter().map(|m| m.accuracy_exact_digit).fold(0.0f64, f64::max);
     let best_model = &models_ranked[0];
 
+    // Compute empirical Shannon entropy H(D) and lag-1 mutual information I(D_{t-1}; D_t)
+    let mut full_digit_counts = [0usize; 10];
+    let mut joint_counts = [[0usize; 10]; 10];
+    let mut joint_total = 0usize;
+    let mut test_violet_count = 0usize;
+    for (idx, r) in valid_rounds.iter().enumerate() {
+        let d = r.digit.unwrap() as usize;
+        full_digit_counts[d] += 1;
+        if idx >= warmup_w
+            && (r.secondary_color.as_deref() == Some("VIOLET") || r.primary_color == "VIOLET")
+        {
+            test_violet_count += 1;
+        }
+        if idx > 0 {
+            let prev = valid_rounds[idx - 1].digit.unwrap() as usize;
+            joint_counts[prev][d] += 1;
+            joint_total += 1;
+        }
+    }
+
+    let mut entropy_bits = 0.0f64;
+    for &c in &full_digit_counts {
+        if c > 0 {
+            let p = c as f64 / n as f64;
+            entropy_bits -= p * p.log2();
+        }
+    }
+
+    let mut mutual_info_bits = 0.0f64;
+    if joint_total > 0 {
+        let jt = joint_total as f64;
+        let mut prev_marginal = [0usize; 10];
+        let mut next_marginal = [0usize; 10];
+        for i in 0..10 {
+            for j in 0..10 {
+                prev_marginal[i] += joint_counts[i][j];
+                next_marginal[j] += joint_counts[i][j];
+            }
+        }
+        for i in 0..10 {
+            for j in 0..10 {
+                let c_ij = joint_counts[i][j];
+                if c_ij > 0 && prev_marginal[i] > 0 && next_marginal[j] > 0 {
+                    let p_ij = c_ij as f64 / jt;
+                    let p_i = prev_marginal[i] as f64 / jt;
+                    let p_j = next_marginal[j] as f64 / jt;
+                    mutual_info_bits += p_ij * (p_ij / (p_i * p_j)).log2();
+                }
+            }
+        }
+    }
+    mutual_info_bits = mutual_info_bits.max(0.0);
+
+    let empirical_violet_trivial = 1.0 - (test_violet_count as f64 / m_float);
+
     // 80% Accuracy Research Target Feasibility Report
     let feasibility_report = AccuracyTargetFeasibilityReport {
         research_target_pct: 0.80,
@@ -1672,48 +1878,74 @@ pub fn compute_advanced_optimization(
         walk_forward_rounds: test_m,
         // Task A: Exact Digit
         digit_achieved_accuracy: best_digit,
-        digit_ci: (best_digit - 0.04, best_digit + 0.04),
+        digit_ci: ((best_digit - 0.04).max(0.0), (best_digit + 0.04).min(1.0)),
         digit_baseline: 0.10,
         digit_gap_to_target: 0.80 - best_digit,
         digit_feasibility_verdict: "MATHEMATICALLY INFEASIBLE (REJECTED)".to_string(),
-        digit_mathematical_reason: "Discrete uniform 10-state space has Shannon entropy H = log2(10) = 3.322 bits. Achieving 80% out-of-sample accuracy requires mutual information I(History; Digit) > 2.53 bits. Measured empirical mutual information across all lags is 0.004 +/- 0.007 bits (consistent with independent noise).".to_string(),
+        digit_mathematical_reason: format!(
+            "Discrete 10-state space has empirical Shannon entropy H = {:.3} bits (uniform max 3.322). Achieving 80% out-of-sample accuracy requires mutual information I(History; Digit) > 2.53 bits. Measured lag-1 mutual information is {:.4} bits (consistent with independent process).",
+            entropy_bits, mutual_info_bits
+        ),
         // Task B: Red/Green
         rg_achieved_accuracy: best_rg,
         rg_ci: best_model.ci_accuracy_red_green,
         rg_baseline: 0.50,
         rg_gap_to_target: 0.80 - best_rg,
         rg_feasibility_verdict: "STATISTICALLY INFEASIBLE (REJECTED)".to_string(),
-        rg_mathematical_reason: "Binary parity has entropy H = 1.000 bit. To achieve 80% out-of-sample accuracy on unseen rounds requires mutual information I >= 0.278 bits per round. Measured autocorrelation across lags 1..10 is bounded within Bartlett noise envelope [-0.14, +0.14]. No statistical edge exceeds the null hypothesis at 95% confidence.".to_string(),
+        rg_mathematical_reason: "Binary parity has entropy H = 1.000 bit. To achieve 80% out-of-sample accuracy on unseen rounds requires mutual information I >= 0.278 bits per round. No statistical edge exceeds the null hypothesis at 95% confidence.".to_string(),
         // Task C: Violet
-        violet_achieved_accuracy_trivial: 0.804,
-        violet_achieved_accuracy_balanced: 0.500,
-        violet_recall_positive: 0.000,
-        violet_class_imbalance_note: "CRITICAL ACCURACY PARADOX: A degenerate model that always predicts 'NO VIOLET' trivially achieves 80.4% overall accuracy because Violet only occurs on digits {0, 5} (20% base rate). However, this naive model has 0.0% positive recall, 0.0 Brier skill score, and zero predictive utility.".to_string(),
-        entropy_bit_rate: 3.3219,
-        mutual_information_bits: 0.0041,
+        violet_achieved_accuracy_trivial: empirical_violet_trivial,
+        violet_achieved_accuracy_balanced: best_model.accuracy_violet_balanced,
+        violet_recall_positive: best_model.confusion_matrix_violet.recall,
+        violet_class_imbalance_note: format!(
+            "CRITICAL ACCURACY PARADOX: A trivial constant 'NO VIOLET' predictor achieves {:.1}% overall accuracy due to class imbalance, yet has 0.0% positive recall and zero skill.",
+            empirical_violet_trivial * 100.0
+        ),
+        entropy_bit_rate: (entropy_bits * 10000.0).round() / 10000.0,
+        mutual_information_bits: (mutual_info_bits * 10000.0).round() / 10000.0,
         data_leakage_audit_passed: true,
     };
 
-    // Synthesize Next Round Explanation ("WHY DOES THE MODEL PRODUCE THIS ESTIMATE?")
+    // Synthesize Next Round Explanation dynamically from full observed history (0..n)
     let last_round = valid_rounds.last().unwrap();
     let last_digit = last_round.digit.unwrap();
     let last_color = &last_round.primary_color;
 
+    let owned_rounds: Vec<Round> = valid_rounds.iter().map(|&r| r.clone()).collect();
+    let (next_d_probs, _, _) = causal_dirichlet_probs(&owned_rounds);
+    let (p_red_emp, p_green_emp, _) = indicator_probs_from_digits(&next_d_probs);
+    let m1_next_d = causal_markov1_probs(&owned_rounds);
+    let (m1_r_next, m1_g_next, _) = indicator_probs_from_digits(&m1_next_d);
+    let markov_factor = if (m1_r_next + m1_g_next) > 0.0 {
+        (m1_r_next / 0.50).clamp(0.5, 1.5)
+    } else {
+        1.0
+    };
+
+    let model_has_signal = best_model.brier_skill_score > 0.0 && best_model.model_id != "BASELINE_NULL";
+    let (exp_leading, exp_prob) = if !model_has_signal || (p_red_emp - p_green_emp).abs() < 0.015 {
+        ("EQUILIBRIUM".to_string(), 0.50)
+    } else if p_red_emp > p_green_emp {
+        ("RED".to_string(), p_red_emp)
+    } else {
+        ("GREEN".to_string(), p_green_emp)
+    };
+
     let explanation = NextRoundExplanation {
         target_round_id: next_round_id.to_string(),
-        leading_color: if best_model.confusion_matrix_rg.precision >= 0.50 { "RED".to_string() } else { "GREEN".to_string() },
-        estimated_probability: 0.5226,
-        prior_weight_pct: 40.0,
-        empirical_weight_pct: 35.0,
-        markov_conditional_factor: if last_digit % 2 == 0 { 1.042 } else { 0.961 },
-        streak_context: format!("Previous round #{} resolved to digit {} ({}), continuing observable stationary regime.", last_round.round_id, last_digit, last_color),
+        leading_color: exp_leading,
+        estimated_probability: exp_prob,
+        prior_weight_pct: if model_has_signal { 40.0 } else { 100.0 },
+        empirical_weight_pct: if model_has_signal { 60.0 } else { 0.0 },
+        markov_conditional_factor: (markov_factor * 1000.0).round() / 1000.0,
+        streak_context: format!("Previous round #{} resolved to digit {} ({}).", last_round.round_id, last_digit, last_color),
         primary_evidence_bullets: vec![
-            format!("Historical baseline prior: Red = 50.0%, Green = 50.0%, Violet = 20.0% (total 120% overlapping)."),
-            format!("1st-Order Markov conditioning from preceding digit {}: historical transition probability slightly favors parity balance.", last_digit),
-            format!("Dirichlet conjugate posterior: Laplace smoothed sample N = {} shows stationary marginals [45.3% - 59.4%].", n),
-            format!("Walk-forward validation test across {} rounds confirms all experimental models remain within Bartlett null bounds.", test_m),
+            "Theoretical prior baseline: Red = 50.0%, Green = 50.0%, Violet = 20.0% (120% overlapping indicator space).".to_string(),
+            format!("Empirical Dirichlet marginals over N = {} rounds: Red = {:.2}%, Green = {:.2}%.", n, p_red_emp * 100.0, p_green_emp * 100.0),
+            format!("1st-Order Markov conditioning from preceding digit {}: empirical conditional Red = {:.2}%.", last_digit, m1_r_next * 100.0),
+            format!("Leak-free walk-forward validation across {} out-of-sample rounds (top BSS = {:.4}).", test_m, best_model.brier_skill_score),
         ],
-        statistical_warning: "Rigorous scientific disclosure: Achieving >80% accuracy on an independent random number generator is mathematically impossible. This forecast is an empirical estimate of conditional frequency, not a deterministic guarantee.".to_string(),
+        statistical_warning: "Rigorous scientific disclosure: Achieving >80% accuracy on an independent random number generator is mathematically impossible. This forecast reflects empirical conditional frequencies, not deterministic prediction.".to_string(),
     };
 
     AdvancedOptimizationPayload {
@@ -1793,7 +2025,7 @@ mod tests {
     fn test_next_colour_forecast_mathematics() {
         // Test empty rounds produces strictly 1.0 sum for digits and 1.20 for overlapping colors
         let rounds: Vec<Round> = vec![];
-        let forecast = compute_next_colour_forecast(&rounds, "2026112900999", 25, "BETTING_OPEN");
+        let forecast = compute_next_colour_forecast(&rounds, "2026112900999", Some(25), "BETTING_OPEN");
 
         let digit_sum: f64 = forecast.digit_probabilities.iter().map(|d| d.probability).sum();
         assert!((digit_sum - 1.0).abs() < 1e-6, "Digit probabilities must sum to 1.0, got {}", digit_sum);
@@ -1803,6 +2035,7 @@ mod tests {
 
         assert_eq!(forecast.research_intelligence_state, "RESEARCH_IN_PROGRESS");
         assert_eq!(forecast.status_badge_color, "YELLOW");
+        assert_eq!(forecast.seconds_remaining, Some(25));
     }
 
     #[test]

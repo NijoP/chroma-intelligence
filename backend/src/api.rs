@@ -11,13 +11,13 @@ use crate::{
     fairness::verify_fairness,
     models::{
         BrowserSyncRequest, CompareObserverRequest, ConnectionTelemetry, CreatePaperBetRequest,
-        CreateRoundRequest, DigitProb, EvidenceCapture, FairnessVerificationRequest, GameRoundState,
-        MultiObserverComparison, NextColourForecast, ObservationStatus, ObservationSyncEvent,
-        ObserveRoundRequest, PaperBet, PredictionSnapshot, ResearchMemoryEntry, Round,
+        CreateRoundRequest, EvidenceCapture, FairnessVerificationRequest,
+        MultiObserverComparison, ObservationStatus, ObservationSyncEvent,
+        ObserveRoundRequest, PaperBet, Round,
         SystemDiagnosticsPayload, UpdateRoundRequest, WsMessage,
     },
     round_state::RoundStateService,
-    stats::{compute_advanced_optimization, compute_next_colour_forecast, compute_stats, evaluate_models},
+    stats::{compute_advanced_optimization, compute_stats, evaluate_models},
 };
 
 use std::sync::Arc;
@@ -89,9 +89,9 @@ pub async fn create_round_handler(
         color_display: display,
         observation_ts: now,
         result_ts: Some(now),
-        source_id: payload.source_id.unwrap_or_else(|| "manual-api".to_string()),
+        source_id: "manual-api".to_string(),
         evidence_ref: payload.evidence_ref.unwrap_or_else(|| "manual-entry".to_string()),
-        verification_status: "verified".to_string(),
+        verification_status: "MANUALLY_IMPORTED".to_string(),
         server_seed_hash: payload.server_seed_hash,
         server_seed: payload.server_seed,
         client_seed: payload.client_seed,
@@ -172,6 +172,13 @@ pub async fn update_round_handler(
     }
 
     if let Some(st) = payload.verification_status {
+        if st == "LIVE_WEB_OBSERVED" || st == "verified" {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Cannot promote historical records to LIVE_WEB_OBSERVED via manual update." })),
+            )
+                .into_response();
+        }
         updated.verification_status = st;
     }
     if let Some(seed) = payload.server_seed {
@@ -398,9 +405,9 @@ pub async fn import_json_handler(
             color_display: display,
             observation_ts: now,
             result_ts: Some(now),
-            source_id: r.source_id.unwrap_or_else(|| "json-bulk-import".to_string()),
+            source_id: "json-bulk-import".to_string(),
             evidence_ref: r.evidence_ref.unwrap_or_else(|| "import-batch".to_string()),
-            verification_status: "verified".to_string(),
+            verification_status: "MANUALLY_IMPORTED".to_string(),
             server_seed_hash: r.server_seed_hash,
             server_seed: r.server_seed,
             client_seed: r.client_seed,
@@ -483,7 +490,7 @@ pub async fn import_csv_handler(
             result_ts: Some(now),
             source_id: "csv-import".to_string(),
             evidence_ref: "csv-batch".to_string(),
-            verification_status: "verified".to_string(),
+            verification_status: "MANUALLY_IMPORTED".to_string(),
             server_seed_hash: None,
             server_seed: None,
             client_seed: None,
@@ -525,7 +532,7 @@ pub async fn health_handler() -> impl IntoResponse {
 pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> impl IntoResponse {
     let r_state = state.round_state.get_state();
     let target_round_id = r_state.current_round_id.clone();
-    let seconds_remaining = r_state.visible_countdown_seconds.unwrap_or(10);
+    let seconds_remaining = r_state.visible_countdown_seconds;
     let phase = r_state.game_phase.clone();
 
     let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
@@ -551,14 +558,17 @@ pub async fn get_advanced_models_handler(State(state): State<AppState>) -> impl 
         }
     };
 
-    let next_round_id = if let Some(last) = rounds.last() {
+    let r_state = state.round_state.get_state();
+    let next_round_id = if !r_state.current_round_id.is_empty() && r_state.current_round_id != "AWAITING_LIVE_STREAM" {
+        r_state.current_round_id
+    } else if let Some(last) = rounds.last() {
         if let Ok(id_num) = last.round_id.parse::<i64>() {
             format!("{}", id_num + 1)
         } else {
             format!("{}_next", last.round_id)
         }
     } else {
-        "2026112900001".to_string()
+        "AWAITING_LIVE_STREAM".to_string()
     };
 
     let payload = compute_advanced_optimization(&rounds, &next_round_id);
@@ -573,8 +583,7 @@ pub async fn get_observation_status_handler(State(state): State<AppState>) -> im
         Err(_) => 0,
     };
 
-    let last_round = rounds.first();
-    let now = chrono::Utc::now().timestamp_millis();
+    let last_round = rounds.last();
     let r_state = state.round_state.get_state();
 
     let status = ObservationStatus {
@@ -588,19 +597,21 @@ pub async fn get_observation_status_handler(State(state): State<AppState>) -> im
         game_name: "Color Prediction".to_string(),
         provider: "1xBet In-House / Slot Engine".to_string(),
         auth_boundary_note: "Direct CDP headless observation halted at session token authentication boundary. Public guest page returns unauthenticated Vue 3 host (__V3_HOST_APP__); game iframe requires session token handshake. Zero real bets and credential abstinence respected per engineering directive. User-operated browser bridge adapter provided for authorized observation.".to_string(),
-        last_observation_ts: last_round.map(|r| r.observation_ts).unwrap_or(now),
+        last_observation_ts: last_round.map(|r| r.observation_ts).unwrap_or(0),
         total_rounds_ingested: total_count,
         last_round_id: last_round.map(|r| r.round_id.clone()),
         last_digit: last_round.and_then(|r| r.digit),
         last_color_display: last_round.map(|r| r.color_display.clone()),
         pipeline_health: if data_source == "LIVE_WEB_OBSERVED" { "LIVE_INGEST".to_string() } else { "STANDBY_READY".to_string() },
-        active_source: last_round.map(|r| r.source_id.clone()).unwrap_or_else(|| "live-monitor-ticker".to_string()),
+        active_source: r_state.source_id.clone(),
     };
 
     (StatusCode::OK, Json(status)).into_response()
 }
 
 // POST /api/rounds/observe
+// Arbitrary caller-supplied submissions MUST NOT enter LIVE_WEB_OBSERVED.
+// All unverified submissions are placed into UNKNOWN_QUARANTINE for auditability.
 pub async fn observe_round_handler(
     State(state): State<AppState>,
     Json(payload): Json<ObserveRoundRequest>,
@@ -630,30 +641,26 @@ pub async fn observe_round_handler(
         color_display: display,
         observation_ts: now,
         result_ts: Some(now),
-        source_id: payload.source_id.unwrap_or_else(|| "live-cdp-capture".to_string()),
-        evidence_ref: payload.evidence_ref.unwrap_or_else(|| "live-observation-pipeline".to_string()),
-        verification_status: "verified".to_string(),
+        source_id: "api-observe-unverified".to_string(),
+        evidence_ref: payload.evidence_ref.unwrap_or_else(|| "unverified-api-submission".to_string()),
+        verification_status: "UNKNOWN_QUARANTINE".to_string(),
         server_seed_hash: payload.server_seed_hash,
         server_seed: payload.server_seed,
         client_seed: payload.client_seed,
         created_at: now,
     };
 
-    match state.db.insert_round(&round, "Live Round Ingested via Observation Pipeline", "OBSERVATION_INGEST") {
-        Ok(true) => {
-            // Broadcast over WebSocket
-            let msg = WsMessage {
-                event_type: "ROUND_REVEAL".to_string(),
-                payload: json!({
-                    "round": round,
-                    "phase": "ROUND_SETTLED"
-                }),
-                timestamp: now,
-            };
-            let _ = state.broadcast_tx.send(msg);
-
-            (StatusCode::CREATED, Json(json!({ "success": true, "round": round }))).into_response()
-        }
+    match state.db.insert_round(&round, "Unverified caller submission quarantined (requires verified bridge pipeline)", "API_OBSERVE_QUARANTINE") {
+        Ok(true) => (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "success": true,
+                "partition": "UNKNOWN_QUARANTINE",
+                "message": "Caller-supplied result placed in UNKNOWN_QUARANTINE. Only origin-verified /api/observation/sync may create LIVE_WEB_OBSERVED records.",
+                "round": round
+            })),
+        )
+            .into_response(),
         Ok(false) => (
             StatusCode::CONFLICT,
             Json(json!({ "error": format!("Round {} already exists in ledger", payload.round_id) })),
@@ -670,42 +677,6 @@ pub async fn observe_round_handler(
 // ==========================================
 // CHROMA 2.0: OBSERVATION SYNC & PREDICTION LIFECYCLE
 // ==========================================
-
-fn create_snapshot_from_forecast(forecast: &NextColourForecast, max_observed_round: &str) -> PredictionSnapshot {
-    let now = chrono::Utc::now().timestamp_millis();
-    let id = format!("PRED_{}_{}", forecast.target_round_id, now);
-    let digit_probs_json = serde_json::to_string(&forecast.digit_probabilities).unwrap_or_else(|_| "[]".to_string());
-    let color_indicators_json = serde_json::to_string(&forecast.color_indicators).unwrap_or_else(|_| "[]".to_string());
-    let baseline_json = serde_json::to_string(&serde_json::json!({
-        "RED": 0.50,
-        "GREEN": 0.50,
-        "VIOLET": 0.20,
-        "DIGIT_UNIFORM": 0.10
-    })).unwrap_or_else(|_| "{}".to_string());
-
-    PredictionSnapshot {
-        id,
-        target_round_id: forecast.target_round_id.clone(),
-        creation_ts: now,
-        data_snapshot_id: format!("SNAP_DATA_{}", max_observed_round),
-        max_observed_round_id: max_observed_round.to_string(),
-        model_version: "BAYES_DIRICHLET_V2.0_EMPIRICAL".to_string(),
-        digit_probabilities_json: digit_probs_json,
-        color_indicators_json,
-        baseline_probabilities_json: baseline_json,
-        leading_color: forecast.leading_estimate.clone(),
-        leading_prob: forecast.leading_estimate_prob,
-        status: "PENDING".to_string(),
-        actual_digit: None,
-        actual_color: None,
-        evaluated_outcome: None,
-        brier_loss: None,
-        log_loss: None,
-        error_diagnosis: None,
-        evaluation_ts: None,
-        created_at: now,
-    }
-}
 
 // POST /api/observation/sync
 pub async fn browser_sync_handler(
@@ -734,13 +705,13 @@ pub async fn browser_sync_handler(
     // 2. Delegate to Authoritative Round State Service
     match state.round_state.handle_observation_event(&sync_event, &state.db, &state.broadcast_tx) {
         Ok(r_state) => {
-            // Also update connection telemetry for backward-compatibility
+            let measured_duration = state.db.get_measured_round_duration_secs();
             let telemetry = ConnectionTelemetry {
                 connection_state: r_state.source_connection_status.clone(),
                 target_url: "https://indian.1xbet.com/en/slots/game/101345/color-prediction".to_string(),
                 active_source: "BROWSER_BRIDGE".to_string(),
                 last_event_ts: now,
-                measured_round_duration_secs: Some(30.0),
+                measured_round_duration_secs: measured_duration,
                 status_notes: format!("Active bridge: received {}", payload.event_name),
                 updated_at: now,
             };
@@ -748,10 +719,18 @@ pub async fn browser_sync_handler(
 
             (StatusCode::OK, Json(json!({ "status": "acknowledged", "round_state": r_state }))).into_response()
         }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err })),
-        ).into_response(),
+        Err(err) => {
+            let code = if err.contains("Origin verification failed") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (
+                code,
+                Json(json!({ "error": err, "round_state": state.round_state.get_state() })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -819,20 +798,32 @@ pub async fn get_diagnostics_handler(
     let r_state = state.round_state.get_state();
     let latest_snap = state.db.get_latest_prediction_snapshot().unwrap_or(None);
 
-    let is_feed_stale = (now - r_state.observation_timestamp) > 60_000 && r_state.source_provenance != "SIMULATED_TEST";
-    let observation_age = ((now - r_state.observation_timestamp).max(0) as f64) / 1000.0;
+    let has_observation = r_state.observation_timestamp > 0;
+    let is_feed_stale = has_observation
+        && (now - r_state.observation_timestamp) > 60_000
+        && r_state.source_provenance != "SIMULATED_TEST";
+    let observation_age = if has_observation {
+        ((now - r_state.observation_timestamp).max(0) as f64) / 1000.0
+    } else {
+        0.0
+    };
 
     let source_type_display = match r_state.source_provenance.as_str() {
-        "LIVE_OBSERVED" => "Live (1xBet Slot Bridge)".to_string(),
-        "MANUAL_VERIFIED" => "Manual (Verified Observation)".to_string(),
-        _ => "Simulator (Synthetic Autonomous Stream)".to_string(),
+        "LIVE_WEB_OBSERVED" | "LIVE_OBSERVED" => "Live (1xBet Slot Bridge)".to_string(),
+        "MANUALLY_IMPORTED" | "MANUAL_VERIFIED" => "Manual (Imported Observation)".to_string(),
+        "SOURCE_NOT_VERIFIED" => "Unverified Source (Origin Rejected)".to_string(),
+        "AWAITING_LIVE_FEED" => "Standby (Awaiting Authorized Browser Bridge)".to_string(),
+        _ => "Simulator (Isolated Test Stream)".to_string(),
     };
 
     let round_consistency = if let Some(ref snap) = latest_snap {
-        if snap.target_round_id == r_state.current_round_id || snap.target_round_id == r_state.next_target_round_id {
-            "PASS".to_string()
-        } else {
+        if snap.status == "PENDING"
+            && r_state.current_round_id != "AWAITING_LIVE_STREAM"
+            && snap.target_round_id != r_state.current_round_id
+        {
             "FAIL".to_string()
+        } else {
+            "PASS".to_string()
         }
     } else {
         "PASS".to_string()
@@ -840,7 +831,11 @@ pub async fn get_diagnostics_handler(
 
     let source_freshness = if r_state.source_provenance == "SIMULATED_TEST" {
         "SIMULATED".to_string()
-    } else if is_feed_stale {
+    } else if r_state.source_provenance == "SOURCE_NOT_VERIFIED" {
+        "UNVERIFIED_SOURCE".to_string()
+    } else if !has_observation {
+        "NO_LIVE_DATA".to_string()
+    } else if is_feed_stale || r_state.data_freshness == "DISCONNECTED" {
         "STALE".to_string()
     } else {
         "FRESH".to_string()
@@ -851,6 +846,7 @@ pub async fn get_diagnostics_handler(
     let total_memories = state.db.count_research_memories().unwrap_or(0);
     let recent_events = state.db.get_recent_observation_events(20).unwrap_or_default();
     let recent_memories = state.db.get_research_memories(20).unwrap_or_default();
+    let measured_duration = state.db.get_measured_round_duration_secs();
 
     let mut data_integrity_alerts = Vec::new();
     if round_consistency == "FAIL" {
@@ -859,6 +855,14 @@ pub async fn get_diagnostics_handler(
             latest_snap.as_ref().map(|s| s.target_round_id.as_str()).unwrap_or("none"),
             r_state.current_round_id
         ));
+    }
+    if r_state.source_provenance == "SOURCE_NOT_VERIFIED" {
+        data_integrity_alerts.push(
+            r_state
+                .sync_error_details
+                .clone()
+                .unwrap_or_else(|| "Observation origin rejected: does not match authorized 1xBet domains.".to_string()),
+        );
     }
     if is_feed_stale {
         data_integrity_alerts.push("Live observation feed is STALE (> 60s since last live observation).".to_string());
@@ -878,12 +882,12 @@ pub async fn get_diagnostics_handler(
         observation_age_secs: observation_age,
         is_feed_stale,
         actual_countdown_secs: r_state.visible_countdown_seconds,
-        live_monitor_countdown_secs: r_state.visible_countdown_seconds.unwrap_or(0),
-        next_colour_countdown_secs: r_state.visible_countdown_seconds.unwrap_or(0),
+        live_monitor_countdown_secs: r_state.visible_countdown_seconds,
+        next_colour_countdown_secs: r_state.visible_countdown_seconds,
         forecast_target_round_id: r_state.current_round_id.clone(),
         round_consistency,
         source_freshness,
-        measured_round_duration_secs: 30.0,
+        measured_round_duration_secs: measured_duration,
         total_rounds_in_db: total_rounds,
         total_prediction_snapshots: total_preds,
         pending_predictions_count: pending_preds,

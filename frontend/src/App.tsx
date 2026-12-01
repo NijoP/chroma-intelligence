@@ -199,7 +199,7 @@ export const App: React.FC = () => {
 
         {activeTab === "live" && (
           <LiveMonitorModule
-            countdown={roundState?.visible_countdown_seconds ?? countdown ?? 0}
+            countdown={roundState?.visible_countdown_seconds ?? countdown}
             phase={roundState?.game_phase ?? phase}
             currentRoundId={roundState?.current_round_id ?? currentRoundId}
             latestRound={rounds[0] || null}

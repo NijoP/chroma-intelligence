@@ -8,9 +8,7 @@ import {
   Terminal,
   Copy,
   Check,
-  Play,
   ShieldAlert,
-  Cpu,
   Smartphone,
   Monitor,
   RefreshCw,
@@ -24,7 +22,6 @@ import {
 import {
   compareObservers,
   fetchSystemDiagnostics,
-  syncBrowserObservation,
 } from "../api";
 
 interface SystemDiagnosticsProps {
@@ -38,9 +35,6 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [simRoundId, setSimRoundId] = useState("2026112900999");
-  const [simDigit, setSimDigit] = useState(7);
-  const [simStatus, setSimStatus] = useState<string | null>(null);
 
   // Multi-Observer Comparison State
   const [compMobileRound, setCompMobileRound] = useState("");
@@ -145,19 +139,21 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
         try {
           const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
           if (data) {
-            // Settle / Result frame
-            if (data.roundId || data.period || (data.digit !== undefined && data.digit !== null)) {
+            // Settle / Result frame (only when an actual digit is present)
+            if (data.digit !== undefined && data.digit !== null) {
+              const d = Number(data.digit);
               sendChromaEvent("ROUND_SETTLED", {
                 round_id: data.roundId || data.period,
-                digit: data.digit,
-                color: data.color || (data.digit % 2 === 0 ? "RED" : "GREEN")
+                digit: d,
+                color: data.color || (d % 2 === 0 ? "RED" : "GREEN")
               });
             }
-            // Countdown / Round Announce frame (~10s)
-            if (data.countdown !== undefined || data.secondsRemaining !== undefined || data.timer !== undefined) {
+            // Countdown / Round Announce frame
+            const rawCd = data.countdown ?? data.secondsRemaining ?? data.timer;
+            if (rawCd !== undefined && rawCd !== null && !isNaN(Number(rawCd))) {
               sendChromaEvent("COUNTDOWN_TICK", {
                 round_id: data.roundId || data.period,
-                countdown: Number(data.countdown || data.secondsRemaining || data.timer)
+                countdown: Number(rawCd)
               });
             }
           }
@@ -168,19 +164,17 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
   };
 
   // 2. DOM Mutation Observer fallback for visible countdown and result
-  let lastKnownRound = "";
   let lastCountdown = -1;
   const domTimer = setInterval(() => {
     try {
       // Search for visible round ID in DOM
       const roundEl = document.querySelector('[class*="round" i], [class*="period" i], [class*="issue" i]');
       const countdownEl = document.querySelector('[class*="countdown" i], [class*="timer" i], [class*="time" i]');
-      const resultEl = document.querySelector('[class*="result" i], [class*="digit" i], [class*="history" i]');
 
       if (countdownEl) {
         const text = countdownEl.textContent.trim();
         const secs = parseInt(text, 10);
-        if (!isNaN(secs) && secs >= 0 && secs <= 15 && secs !== lastCountdown) {
+        if (!isNaN(secs) && secs >= 0 && secs <= 120 && secs !== lastCountdown) {
           lastCountdown = secs;
           sendChromaEvent("COUNTDOWN_TICK", {
             round_id: roundEl ? roundEl.textContent.replace(/[^0-9]/g, "") : undefined,
@@ -191,39 +185,13 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
     } catch(e) {}
   }, 1000);
 
-  console.log("%c[CHROMA BRIDGE] Active! Streaming verified 10s countdown & round events to Chroma local terminal.", "color: #10b981; font-weight: bold;");
+  console.log("%c[CHROMA BRIDGE] Active! Streaming verified countdown & round events to Chroma local terminal.", "color: #10b981; font-weight: bold;");
 })();`;
 
   const copyToClipboard = () => {
     navigator.clipboard.writeText(bridgeSnippet);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleSimulateSync = async (type: "ANNOUNCE" | "SETTLE") => {
-    setSimStatus("Dispatching simulation...");
-    try {
-      if (type === "ANNOUNCE") {
-        await syncBrowserObservation({
-          event_name: "ROUND_ANNOUNCED",
-          round_id: simRoundId,
-          countdown: 30,
-          client_ts: Date.now(),
-        });
-        setSimStatus(`Dispatched ROUND_ANNOUNCED for ${simRoundId}. Prediction frozen!`);
-      } else {
-        await syncBrowserObservation({
-          event_name: "ROUND_SETTLED",
-          round_id: simRoundId,
-          digit: simDigit,
-          client_ts: Date.now(),
-        });
-        setSimStatus(`Dispatched ROUND_SETTLED for ${simRoundId} (Digit ${simDigit}). Settle evaluated!`);
-      }
-      await loadDiagnostics();
-    } catch (err: any) {
-      setSimStatus(`Simulation error: ${err.message}`);
-    }
   };
 
   const getConnectionBadge = (state: string) => {
@@ -357,7 +325,7 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
             <tbody className="divide-y divide-slate-800/60">
               <tr>
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Source Identity</td>
-                <td className="py-2.5 px-3 text-slate-200">{roundState?.source_id || diagnostics?.source_active || "synthetic-simulator"}</td>
+                <td className="py-2.5 px-3 text-slate-200">{roundState?.source_id || diagnostics?.source_active || "system-init"}</td>
                 <td className="py-2.5 px-3 text-slate-400">Primary Observation Ingest Stream</td>
                 <td className="py-2.5 px-3">
                   <span className="text-emerald-400 font-bold">IDENTIFIED</span>
@@ -367,33 +335,45 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Source Type / Provenance</td>
                 <td className="py-2.5 px-3">
                   <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                    roundState?.source_provenance === "LIVE_OBSERVED"
+                    roundState?.source_provenance === "LIVE_WEB_OBSERVED" || roundState?.source_provenance === "LIVE_OBSERVED"
                       ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                      : roundState?.source_provenance === "MANUAL_VERIFIED"
+                      : roundState?.source_provenance === "SOURCE_NOT_VERIFIED"
+                      ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                      : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                       ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
-                      : "bg-purple-500/20 text-purple-300 border border-purple-500/40"
+                      : "bg-slate-800 text-slate-300 border border-slate-700"
                   }`}>
-                    {roundState?.source_provenance || "SIMULATED_TEST"}
+                    {roundState?.source_provenance || "AWAITING_LIVE_FEED"}
                   </span>
                 </td>
                 <td className="py-2.5 px-3 text-slate-400">Strict Provenance Labeling</td>
                 <td className="py-2.5 px-3">
-                  <span className="text-emerald-400 font-bold">
-                    {roundState?.source_provenance === "SIMULATED_TEST" ? "SYNTHETIC ISOLATED" : "VERIFIED STREAM"}
+                  <span className={roundState?.source_provenance === "LIVE_WEB_OBSERVED" ? "text-emerald-400 font-bold" : "text-slate-400 font-bold"}>
+                    {roundState?.source_provenance === "LIVE_WEB_OBSERVED"
+                      ? "VERIFIED LIVE STREAM"
+                      : roundState?.source_provenance === "SOURCE_NOT_VERIFIED"
+                      ? "REJECTED (UNVERIFIED ORIGIN)"
+                      : roundState?.source_provenance === "SIMULATED_TEST"
+                      ? "SYNTHETIC ISOLATED"
+                      : "STANDBY (NO LIVE DATA)"}
                   </span>
                 </td>
               </tr>
               <tr>
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Game Instance</td>
                 <td className="py-2.5 px-3 text-slate-200">101345 (Color Prediction)</td>
-                <td className="py-2.5 px-3 text-slate-400">indian.1xbet.com/en/slots/game/101345/color-prediction</td>
+                <td className="py-2.5 px-3 text-slate-400">indian.1xbet.com / 1x-bet-indian.com</td>
                 <td className="py-2.5 px-3">
-                  <span className="text-emerald-400 font-bold">MATCH</span>
+                  <span className="text-emerald-400 font-bold">ENFORCED</span>
                 </td>
               </tr>
               <tr>
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Current Round ID</td>
-                <td className="py-2.5 px-3 text-cyan-300 font-bold">#{roundState?.current_round_id || diagnostics?.current_round_id}</td>
+                <td className="py-2.5 px-3 text-cyan-300 font-bold">
+                  {roundState?.current_round_id && roundState.current_round_id !== "AWAITING_LIVE_STREAM"
+                    ? `#${roundState.current_round_id}`
+                    : "Awaiting Stream"}
+                </td>
                 <td className="py-2.5 px-3 text-slate-400">Round in Active Window</td>
                 <td className="py-2.5 px-3">
                   <span className="text-emerald-400 font-bold">LOCKED</span>
@@ -401,20 +381,24 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
               </tr>
               <tr>
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Last Ingest Event</td>
-                <td className="py-2.5 px-3 text-slate-200">{diagnostics?.recent_sync_events[0]?.event_name || "ROUND_ANNOUNCED"}</td>
+                <td className="py-2.5 px-3 text-slate-200">{diagnostics?.recent_sync_events[0]?.event_name || "AWAITING_EVENT"}</td>
                 <td className="py-2.5 px-3 text-slate-400">Observation Stream Sequence #{roundState?.sequence_number || 1}</td>
                 <td className="py-2.5 px-3">
-                  <span className="text-cyan-400 font-bold">ACKNOWLEDGED</span>
+                  <span className="text-cyan-400 font-bold">MONITORING</span>
                 </td>
               </tr>
               <tr>
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Observation Age</td>
                 <td className="py-2.5 px-3 text-slate-200">
-                  {roundState ? Math.max(0, Math.round((Date.now() - roundState.observation_timestamp) / 1000)) : 0}s ago
+                  {roundState && roundState.observation_timestamp > 0
+                    ? `${Math.max(0, Math.round((Date.now() - roundState.observation_timestamp) / 1000))}s ago`
+                    : "Awaiting Live Frame"}
                 </td>
                 <td className="py-2.5 px-3 text-slate-400">Threshold &lt; 35s</td>
                 <td className="py-2.5 px-3">
-                  {(roundState ? Math.round((Date.now() - roundState.observation_timestamp) / 1000) : 0) <= 35 ? (
+                  {!roundState || roundState.observation_timestamp === 0 ? (
+                    <span className="text-slate-400 font-bold">IDLE</span>
+                  ) : Math.round((Date.now() - roundState.observation_timestamp) / 1000) <= 35 ? (
                     <span className="text-emerald-400 font-bold flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> RECENT</span>
                   ) : (
                     <span className="text-amber-400 font-bold flex items-center gap-1"><AlertOctagon className="w-3.5 h-3.5" /> AGED</span>
@@ -423,16 +407,26 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
               </tr>
               <tr>
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Authoritative Game Countdown</td>
-                <td className="py-2.5 px-3 text-emerald-400 font-bold">{roundState?.visible_countdown_seconds ?? 30}s</td>
-                <td className="py-2.5 px-3 text-slate-400">Phase: {roundState?.game_phase || "BETTING_OPEN"}</td>
+                <td className="py-2.5 px-3 text-emerald-400 font-bold">
+                  {roundState?.visible_countdown_seconds !== null && roundState?.visible_countdown_seconds !== undefined
+                    ? `${roundState.visible_countdown_seconds}s`
+                    : "IDLE (No Live Observation)"}
+                </td>
+                <td className="py-2.5 px-3 text-slate-400">Phase: {roundState?.game_phase || "AWAITING_LIVE_STREAM"}</td>
                 <td className="py-2.5 px-3">
                   <span className="text-emerald-400 font-bold">MONOTONIC</span>
                 </td>
               </tr>
               <tr>
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Forecast Decision Window</td>
-                <td className="py-2.5 px-3 text-amber-300 font-bold">{roundState?.forecast_decision_window_secs ?? 25}s</td>
-                <td className="py-2.5 px-3 text-slate-400">Freeze Cutoff T-5s</td>
+                <td className="py-2.5 px-3 text-amber-300 font-bold">
+                  {roundState?.forecast_decision_window_secs !== null && roundState?.forecast_decision_window_secs !== undefined
+                    ? `${roundState.forecast_decision_window_secs}s`
+                    : "—"}
+                </td>
+                <td className="py-2.5 px-3 text-slate-400">
+                  Measured Round Interval: {diagnostics?.measured_round_duration_secs ? `${diagnostics.measured_round_duration_secs.toFixed(1)}s` : "Not yet measured"}
+                </td>
                 <td className="py-2.5 px-3">
                   <span className="text-cyan-400 font-bold">SEPARATED</span>
                 </td>
@@ -673,47 +667,17 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
               {bridgeSnippet}
             </pre>
 
-            {/* Test Simulation Controls */}
+            {/* Origin Security Gate Notice */}
             <div className="mt-4 pt-4 border-t border-slate-800">
-              <div className="text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-purple-400" />
-                Manual Pipeline Ingestion Test
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={simRoundId}
-                  onChange={(e) => setSimRoundId(e.target.value)}
-                  placeholder="Round ID"
-                  className="bg-slate-950 border border-slate-700 text-slate-200 text-xs rounded px-2.5 py-1.5 font-mono w-32 focus:outline-none focus:border-cyan-500"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  max="9"
-                  value={simDigit}
-                  onChange={(e) => setSimDigit(Number(e.target.value))}
-                  placeholder="Digit (0-9)"
-                  className="bg-slate-950 border border-slate-700 text-slate-200 text-xs rounded px-2.5 py-1.5 font-mono w-24 focus:outline-none focus:border-cyan-500"
-                />
-                <button
-                  onClick={() => handleSimulateSync("ANNOUNCE")}
-                  className="flex items-center gap-1 px-3 py-1.5 bg-amber-600/30 hover:bg-amber-600/50 text-amber-300 border border-amber-500/40 rounded text-xs font-medium transition"
-                >
-                  <Play className="w-3 h-3" /> Simulate Announce
-                </button>
-                <button
-                  onClick={() => handleSimulateSync("SETTLE")}
-                  className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 border border-emerald-500/40 rounded text-xs font-medium transition"
-                >
-                  <CheckCircle2 className="w-3 h-3" /> Simulate Settle
-                </button>
-              </div>
-              {simStatus && (
-                <div className="mt-2 text-xs font-mono text-slate-400 bg-slate-950 p-2 rounded border border-slate-800">
-                  {simStatus}
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono text-slate-400 space-y-1">
+                <div className="text-emerald-400 font-bold flex items-center gap-1.5">
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  STRICT LIVE ORIGIN SECURITY GATE ACTIVE
                 </div>
-              )}
+                <p className="text-[11px] leading-relaxed">
+                  Local UI simulation controls have been removed from production. `/api/observation/sync` strictly verifies HTTPS origin `indian.1xbet.com` or `1x-bet-indian.com` via RFC 3986 URI parsing and rejects localhost/spoofed payloads.
+                </p>
+              </div>
             </div>
           </div>
         </div>

@@ -2,8 +2,7 @@ use crate::{
     cognitive_bias::audit_cognitive_biases,
     db::Database,
     models::{
-        ColorIndicatorProb, DigitProb, EvidenceExplanation, NextColourForecast,
-        PaperPredictionScore, PredictionSnapshot, Round,
+        EvidenceExplanation, NextColourForecast, PredictionSnapshot, Round,
     },
     stats::{compute_advanced_optimization, compute_next_colour_forecast},
 };
@@ -19,7 +18,7 @@ impl IntelligenceOrchestrator {
     pub fn generate_forecast(
         rounds: &[Round],
         active_betting_round_id: &str,
-        time_remaining_secs: i32,
+        time_remaining_secs: Option<i32>,
         phase: &str,
         db: Option<&Database>,
     ) -> NextColourForecast {
@@ -149,13 +148,13 @@ impl IntelligenceOrchestrator {
             "Current model maintains positive Brier Skill Score over expanding test windows.".to_string()
         };
 
-        let why_waiting = if time_remaining_secs <= 4 {
-            "Betting window is LOCKED (T-4s cutoff). State is sealed pending outcome revelation from server RNG.".to_string()
-        } else {
-            format!(
+        let why_waiting = match time_remaining_secs {
+            Some(secs) if secs <= 4 => "Betting window is LOCKED (T-4s cutoff). State is sealed pending outcome revelation from server RNG.".to_string(),
+            Some(secs) => format!(
                 "Active betting window open with {}s remaining. Decision window closes at T-4s.",
-                time_remaining_secs
-            )
+                secs
+            ),
+            None => "Awaiting observed countdown frame from authorized browser bridge.".to_string(),
         };
 
         let missing_evidence = vec![
@@ -206,10 +205,10 @@ impl IntelligenceOrchestrator {
     pub fn generate_next_colour_forecast(
         db: &Database,
         target_round_override: Option<&str>,
-        time_remaining_secs: i32,
+        time_remaining_secs: Option<i32>,
         phase: &str,
     ) -> NextColourForecast {
-        // Step 1: Retrieve available live/imported observations (strict data partition)
+        // Step 1: Retrieve ONLY verified LIVE_WEB_OBSERVED rounds (zero manual/simulated fallback)
         let (raw_rounds, data_source) = db
             .get_research_rounds(300)
             .unwrap_or_else(|_| (Vec::new(), "NO_LIVE_DATA".to_string()));
@@ -223,22 +222,22 @@ impl IntelligenceOrchestrator {
 
         // Step 3: Identify next eligible target round
         let target_round_id = match target_round_override {
-            Some(t) if !t.is_empty() => t.to_string(),
+            Some(t) if !t.is_empty() && t != "AWAITING_LIVE_STREAM" => t.to_string(),
             _ => {
                 if let Some(lr) = valid_rounds.last() {
                     if let Ok(num) = lr.round_id.parse::<i64>() {
                         format!("{}", num + 1)
                     } else {
-                        "AWAITING_TARGET".to_string()
+                        "AWAITING_LIVE_STREAM".to_string()
                     }
                 } else {
-                    "AWAITING_TARGET".to_string()
+                    "AWAITING_LIVE_STREAM".to_string()
                 }
             }
         };
 
         // Check Directive 6: Strict Operational State Handling
-        if data_source == "NO_LIVE_DATA" || valid_rounds.is_empty() {
+        if data_source != "LIVE_WEB_OBSERVED" || valid_rounds.is_empty() {
             let mut forecast = Self::generate_forecast(
                 &[],
                 &target_round_id,
@@ -254,7 +253,8 @@ impl IntelligenceOrchestrator {
             forecast.status_explanation = "No live web observations connected. Connect authorized browser bridge on indian.1xbet.com or 1x-bet-indian.com to activate live forecasting.".to_string();
             forecast.selected_model_name = "None (Awaiting Live Feed)".to_string();
             forecast.confidence_label = "No live data available".to_string();
-            forecast.data_source = "DISCONNECTED".to_string();
+            forecast.data_source = "NO_LIVE_DATA".to_string();
+            forecast.immutable_snapshot_token = format!("NO_SNAPSHOT_{}", target_round_id);
             forecast.baseline_retained = true;
             return forecast;
         }
@@ -265,7 +265,7 @@ impl IntelligenceOrchestrator {
                 &target_round_id,
                 time_remaining_secs,
                 phase,
-                Some(db),
+                None,
             );
             forecast.research_intelligence_state = "INSUFFICIENT_LIVE_OBSERVATIONS".to_string();
             forecast.leading_estimate = "INSUFFICIENT LIVE OBSERVATIONS".to_string();
@@ -279,6 +279,7 @@ impl IntelligenceOrchestrator {
             forecast.selected_model_name = "Uniform Null Baseline (Theoretical)".to_string();
             forecast.confidence_label = "Holdout sample size insufficient (<10 rounds)".to_string();
             forecast.data_source = data_source;
+            forecast.immutable_snapshot_token = format!("NO_SNAPSHOT_{}", target_round_id);
             forecast.baseline_retained = true;
             return forecast;
         }
@@ -303,43 +304,54 @@ impl IntelligenceOrchestrator {
             forecast.status_explanation = "Experimental models show no verified out-of-sample skill over random chance on live web data. Theoretical 50/50 uniform baseline retained.".to_string();
         }
 
-        // Step 11: Save forecast snapshot against correct target round
-        let now = chrono::Utc::now().timestamp_millis();
-        let max_observed = valid_rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");
-        let snap_id = format!("PRED_{}_{}", target_round_id, now);
-        forecast.immutable_snapshot_token = snap_id.clone();
+        // Step 11: Enforce identical forecast ID across forecast response, frozen ledger & frontend.
+        // Only freeze ONCE per pending target round; subsequent calls adopt existing snapshot ID.
+        if target_round_id != "AWAITING_LIVE_STREAM" && target_round_id != "AWAITING_TARGET" {
+            if let Ok(Some(existing_snap)) = db.get_pending_prediction_for_round(&target_round_id) {
+                forecast.immutable_snapshot_token = existing_snap.id.clone();
+                if !forecast.baseline_retained {
+                    forecast.leading_estimate = existing_snap.leading_color;
+                    forecast.leading_estimate_prob = existing_snap.leading_prob;
+                }
+            } else {
+                let now = chrono::Utc::now().timestamp_millis();
+                let max_observed = valid_rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");
+                let snap_id = format!("PRED_{}_{}", target_round_id, now);
+                forecast.immutable_snapshot_token = snap_id.clone();
 
-        let snap = PredictionSnapshot {
-            id: snap_id,
-            target_round_id: target_round_id.clone(),
-            creation_ts: now,
-            data_snapshot_id: format!("SNAP_DATA_{}", max_observed),
-            max_observed_round_id: max_observed.to_string(),
-            model_version: forecast.selected_model_name.clone(),
-            digit_probabilities_json: serde_json::to_string(&forecast.digit_probabilities)
-                .unwrap_or_else(|_| "[]".to_string()),
-            color_indicators_json: serde_json::to_string(&forecast.color_indicators)
-                .unwrap_or_else(|_| "[]".to_string()),
-            baseline_probabilities_json: serde_json::json!({
-                "RED": 0.50,
-                "GREEN": 0.50,
-                "VIOLET": 0.20,
-                "DIGIT_UNIFORM": 0.10
-            })
-            .to_string(),
-            leading_color: forecast.leading_estimate.clone(),
-            leading_prob: forecast.leading_estimate_prob,
-            status: "PENDING".to_string(),
-            actual_digit: None,
-            actual_color: None,
-            evaluated_outcome: None,
-            brier_loss: None,
-            log_loss: None,
-            error_diagnosis: None,
-            evaluation_ts: None,
-            created_at: now,
-        };
-        let _ = db.insert_prediction_snapshot(&snap);
+                let snap = PredictionSnapshot {
+                    id: snap_id,
+                    target_round_id: target_round_id.clone(),
+                    creation_ts: now,
+                    data_snapshot_id: format!("SNAP_DATA_{}", max_observed),
+                    max_observed_round_id: max_observed.to_string(),
+                    model_version: forecast.selected_model_name.clone(),
+                    digit_probabilities_json: serde_json::to_string(&forecast.digit_probabilities)
+                        .unwrap_or_else(|_| "[]".to_string()),
+                    color_indicators_json: serde_json::to_string(&forecast.color_indicators)
+                        .unwrap_or_else(|_| "[]".to_string()),
+                    baseline_probabilities_json: serde_json::json!({
+                        "RED": 0.50,
+                        "GREEN": 0.50,
+                        "VIOLET": 0.20,
+                        "DIGIT_UNIFORM": 0.10
+                    })
+                    .to_string(),
+                    leading_color: forecast.leading_estimate.clone(),
+                    leading_prob: forecast.leading_estimate_prob,
+                    status: "PENDING".to_string(),
+                    actual_digit: None,
+                    actual_color: None,
+                    evaluated_outcome: None,
+                    brier_loss: None,
+                    log_loss: None,
+                    error_diagnosis: None,
+                    evaluation_ts: None,
+                    created_at: now,
+                };
+                let _ = db.insert_prediction_snapshot(&snap);
+            }
+        }
 
         forecast
     }
@@ -381,7 +393,7 @@ mod tests {
         let forecast = IntelligenceOrchestrator::generate_forecast(
             &rounds,
             "2026112900613",
-            10,
+            Some(10),
             "BETTING_OPEN",
             None,
         );
@@ -395,7 +407,7 @@ mod tests {
         let forecast = IntelligenceOrchestrator::generate_forecast(
             &rounds,
             "2026112900613",
-            10,
+            Some(10),
             "BETTING_OPEN",
             None,
         );
@@ -420,7 +432,7 @@ mod tests {
         let forecast = IntelligenceOrchestrator::generate_forecast(
             &rounds,
             "2026112900613",
-            10,
+            Some(10),
             "BETTING_OPEN",
             None,
         );
@@ -435,7 +447,7 @@ mod tests {
     #[test]
     fn test_generate_next_colour_forecast_end_to_end() {
         let db = Database::new(":memory:").unwrap();
-        // Insert 35 verified rounds
+        // Insert 35 verified live-bridge rounds
         for i in 1..=35 {
             let digit = if i % 2 == 0 { 2 } else { 7 };
             let (primary, secondary, display) = if digit == 2 {
@@ -452,21 +464,21 @@ mod tests {
                 color_display: display,
                 observation_ts: 1000 + (i as i64 * 1000),
                 result_ts: Some(1000 + (i as i64 * 1000)),
-                source_id: "live-bridge".to_string(),
+                source_id: "1xbet-live-bridge".to_string(),
                 evidence_ref: "sha256:test".to_string(),
-                verification_status: "verified".to_string(),
+                verification_status: "LIVE_WEB_OBSERVED".to_string(),
                 server_seed_hash: None,
                 server_seed: None,
                 client_seed: None,
                 created_at: 1000 + (i as i64 * 1000),
             };
-            db.insert_round(&r, "Test verified round", "test").unwrap();
+            db.insert_round(&r, "Test verified live round", "1xbet-live-bridge").unwrap();
         }
 
         let forecast = IntelligenceOrchestrator::generate_next_colour_forecast(
             &db,
             Some("2026112900036"),
-            10,
+            Some(10),
             "BETTING_OPEN",
         );
 
@@ -475,9 +487,19 @@ mod tests {
         assert!(!forecast.selected_model_name.is_empty());
         assert!(!forecast.confidence_label.is_empty());
 
-        // Verify snapshot was persisted in db
+        // Verify snapshot was persisted in db with identical ID & synchronized leading estimate
         let snap = db.get_pending_prediction_for_round("2026112900036").unwrap().expect("Snapshot must exist");
+        assert_eq!(snap.id, forecast.immutable_snapshot_token);
         assert_eq!(snap.target_round_id, "2026112900036");
         assert_eq!(snap.leading_color, forecast.leading_estimate);
+
+        // Subsequent poll for same target round must reuse identical snapshot ID without duplicating
+        let forecast2 = IntelligenceOrchestrator::generate_next_colour_forecast(
+            &db,
+            Some("2026112900036"),
+            Some(8),
+            "BETTING_OPEN",
+        );
+        assert_eq!(forecast2.immutable_snapshot_token, snap.id);
     }
 }

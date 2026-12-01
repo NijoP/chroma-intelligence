@@ -14,7 +14,7 @@ import { createPaperBet } from "../api";
 import { PaperBet, Round, GameRoundState } from "../types";
 
 interface LiveMonitorProps {
-  countdown: number;
+  countdown: number | null;
   phase: string;
   currentRoundId: string;
   latestRound: Round | null;
@@ -37,6 +37,7 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  const hasLiveCountdown = countdown !== null && countdown !== undefined && roundState?.source_connection_status === "OBSERVED_LIVE";
   const isLocked = phase === "BETTING_LOCKED" || phase === "ROUND_SETTLED";
 
   const handlePlacePaperBet = async () => {
@@ -71,7 +72,7 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs font-mono">
           <div
             className={`p-2.5 rounded border ${
-              phase === "BETTING_OPEN" && countdown > 8
+              phase === "BETTING_OPEN" && hasLiveCountdown && (countdown ?? 0) > 8
                 ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-400"
                 : "bg-slate-950 border-slate-800 text-slate-500"
             }`}
@@ -190,26 +191,32 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
                     stroke="currentColor"
                     strokeWidth="8"
                     className={`transition-all duration-1000 ${
-                      countdown <= 4 ? "text-amber-500" : "text-emerald-500"
+                      !hasLiveCountdown ? "text-slate-700" : (countdown ?? 0) <= 4 ? "text-amber-500" : "text-emerald-500"
                     }`}
                     fill="transparent"
                     strokeDasharray={452.39}
-                    strokeDashoffset={452.39 * (1 - Math.min(1, Math.max(0, countdown / 10)))}
+                    strokeDashoffset={452.39 * (1 - Math.min(1, Math.max(0, (countdown ?? 0) / 10)))}
                     strokeLinecap="round"
                   />
                 </svg>
 
                 <div className="absolute flex flex-col items-center">
                   <span className="text-4xl font-mono font-bold text-slate-100">
-                    {countdown}
-                    <span className="text-sm font-normal text-slate-500">s</span>
+                    {hasLiveCountdown ? (
+                      <>
+                        {countdown}
+                        <span className="text-sm font-normal text-slate-500">s</span>
+                      </>
+                    ) : (
+                      <span className="text-xl text-slate-400">IDLE</span>
+                    )}
                   </span>
                   <span
                     className={`text-[10px] font-mono tracking-wider uppercase font-semibold ${
-                      countdown <= 4 ? "text-amber-400" : "text-emerald-400"
+                      !hasLiveCountdown ? "text-slate-500" : (countdown ?? 0) <= 4 ? "text-amber-400" : "text-emerald-400"
                     }`}
                   >
-                    {isLocked ? "CUTOFF SEALED" : "OBSERVING"}
+                    {!hasLiveCountdown ? "AWAITING LIVE" : isLocked ? "CUTOFF SEALED" : "OBSERVING"}
                   </span>
                 </div>
               </div>

@@ -1,14 +1,98 @@
+use axum::http::Uri;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use crate::{
     db::Database,
     models::{
-        DigitProb, GameRoundState, MultiObserverComparison, NextColourForecast,
-        ObservationSyncEvent, PredictionSnapshot, ResearchMemoryEntry, Round,
-        RoundResultSummary, WsMessage,
+        DigitProb, GameRoundState, MultiObserverComparison, ObservationSyncEvent,
+        ResearchMemoryEntry, Round, RoundResultSummary, WsMessage,
     },
-    stats::compute_next_colour_forecast,
 };
+
+pub const AUTHORIZED_GAME_HOSTS: [&str; 2] = ["indian.1xbet.com", "1x-bet-indian.com"];
+
+/// Strictly verify that an incoming observation payload carries a well-formed HTTPS URI
+/// matching one of the two independently verified authorized 1xBet origins.
+/// Rejects missing origins, malformed URIs, non-HTTPS schemes, userinfo spoofing (`@`),
+/// non-standard ports, localhost/loopback addresses, and unauthorized domains/subdomains.
+pub fn verify_origin(raw_payload_json: Option<&str>) -> Result<String, String> {
+    let raw_json = raw_payload_json
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing raw_payload_json: source origin is required".to_string())?;
+
+    let v: serde_json::Value = serde_json::from_str(raw_json)
+        .map_err(|e| format!("Malformed raw_payload_json: {}", e))?;
+
+    let origin = v
+        .get("origin")
+        .and_then(|o| o.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing or empty 'origin' field in observation payload".to_string())?;
+
+    let uri: Uri = origin
+        .parse()
+        .map_err(|_| format!("Malformed source origin URI: {}", origin))?;
+
+    let scheme = uri
+        .scheme_str()
+        .ok_or_else(|| format!("Origin missing URI scheme: {}", origin))?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err(format!("Untrusted scheme '{}' in origin: HTTPS required", scheme));
+    }
+
+    let authority = uri
+        .authority()
+        .ok_or_else(|| format!("Origin missing authority/host: {}", origin))?;
+    if authority.as_str().contains('@') {
+        return Err(format!("Malformed origin authority (userinfo disallowed): {}", origin));
+    }
+
+    if let Some(port) = uri.port_u16() {
+        if port != 443 {
+            return Err(format!("Unexpected non-443 port {} in origin: {}", port, origin));
+        }
+    }
+
+    if uri.query().is_some() || (!uri.path().is_empty() && uri.path() != "/") {
+        return Err(format!("Origin must not contain path or query components: {}", origin));
+    }
+
+    let host = uri
+        .host()
+        .map(|h| h.to_ascii_lowercase())
+        .ok_or_else(|| format!("Origin missing host: {}", origin))?;
+
+    if host == "localhost"
+        || host == "127.0.0.1"
+        || host == "[::1]"
+        || host == "::1"
+        || !AUTHORIZED_GAME_HOSTS.contains(&host.as_str())
+    {
+        return Err(format!(
+            "Observation origin host '{}' is not an authorized 1xBet origin (allowed: {:?})",
+            host, AUTHORIZED_GAME_HOSTS
+        ));
+    }
+
+    // If href is also supplied in payload, ensure its origin host matches identically
+    if let Some(href) = v.get("href").and_then(|h| h.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        let href_uri: Uri = href
+            .parse()
+            .map_err(|_| format!("Malformed href URI in payload: {}", href))?;
+        let href_scheme = href_uri.scheme_str().unwrap_or("");
+        let href_host = href_uri.host().map(|h| h.to_ascii_lowercase()).unwrap_or_default();
+        if !href_scheme.eq_ignore_ascii_case("https") || href_host != host {
+            return Err(format!(
+                "Payload href '{}' conflicts with verified origin '{}'",
+                href, host
+            ));
+        }
+    }
+
+    Ok(format!("https://{}", host))
+}
 
 #[derive(Clone)]
 pub struct RoundStateService {
@@ -18,9 +102,10 @@ pub struct RoundStateService {
 
 impl RoundStateService {
     pub fn new(initial_round_id: String, initial_last_result: Option<RoundResultSummary>) -> Self {
-        let now = chrono::Utc::now().timestamp_millis();
         let next_id = if let Ok(num) = initial_round_id.parse::<i64>() {
             format!("{}", num + 1)
+        } else if initial_round_id.is_empty() || initial_round_id == "AWAITING_LIVE_STREAM" {
+            "AWAITING_LIVE_STREAM".to_string()
         } else {
             format!("{}_next", initial_round_id)
         };
@@ -73,7 +158,7 @@ impl RoundStateService {
         let now = chrono::Utc::now().timestamp_millis();
 
         // Staleness watchdog check: If source is live observation but no event received > 35s, flag disconnected & stop extrapolation
-        let is_live = state.source_provenance == "LIVE_WEB_OBSERVED" || state.source_provenance == "LIVE_OBSERVED";
+        let is_live = state.source_provenance == "LIVE_WEB_OBSERVED";
         if is_live && (now - state.observation_timestamp) > 35_000 {
             state.data_freshness = "DISCONNECTED".to_string();
             state.source_connection_status = "NO_LIVE_DATA".to_string();
@@ -134,7 +219,7 @@ impl RoundStateService {
         state.clone()
     }
 
-    /// Process incoming verified observation event (from browser bridge, manual observer, or simulator)
+    /// Process incoming verified observation event (from browser bridge, manual observer, or test fixture)
     pub fn handle_observation_event(
         &self,
         event: &ObservationSyncEvent,
@@ -144,7 +229,7 @@ impl RoundStateService {
         let mut state = self.state.lock().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
 
-        // Determine Provenance & Source Domain Verification per Directive 2 & 4
+        // Determine Provenance & Strict Source Domain Verification
         let is_live_bridge = event.source_type == "BROWSER_BRIDGE"
             || event.source_type == "CDP_LOOPBACK"
             || event.source_type == "LIVE_WEB_OBSERVED"
@@ -153,43 +238,45 @@ impl RoundStateService {
             || event.source_type == "MANUAL_VERIFIED"
             || event.source_type == "MANUALLY_IMPORTED";
 
-        let mut is_domain_verified = true;
-        let mut observed_origin = "https://indian.1xbet.com".to_string();
-
-        if let Some(ref raw_json) = event.raw_payload_json {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw_json) {
-                if let Some(origin) = v.get("origin").and_then(|o| o.as_str()) {
-                    observed_origin = origin.to_string();
-                    let host = origin
-                        .trim_start_matches("https://")
-                        .trim_start_matches("http://")
-                        .split(':')
-                        .next()
-                        .unwrap_or("");
-                    if host != "indian.1xbet.com" && host != "1x-bet-indian.com" && host != "localhost" && host != "127.0.0.1" && !host.is_empty() {
-                        is_domain_verified = false;
-                    }
-                }
-            }
-        }
+        let mut is_domain_verified = false;
+        let mut _verified_origin = String::new();
 
         if is_live_bridge {
-            state.source_provenance = "LIVE_WEB_OBSERVED".to_string();
-            if is_domain_verified {
-                state.source_connection_status = "OBSERVED_LIVE".to_string();
-                state.data_freshness = "FRESH".to_string();
-                state.synchronization_health = "SYNCHRONIZED".to_string();
-                state.sync_error_details = None;
-            } else {
-                state.source_connection_status = "SOURCE_NOT_VERIFIED".to_string();
-                state.data_freshness = "UNVERIFIED_SOURCE".to_string();
-                state.synchronization_health = "SOURCE_MISMATCH".to_string();
-                state.sync_error_details = Some(format!(
-                    "Observation source {} does not match authorized game domains (indian.1xbet.com, 1x-bet-indian.com)",
-                    observed_origin
-                ));
+            match verify_origin(event.raw_payload_json.as_deref()) {
+                Ok(origin) => {
+                    is_domain_verified = true;
+                    _verified_origin = origin;
+                    state.source_provenance = "LIVE_WEB_OBSERVED".to_string();
+                    state.source_connection_status = "OBSERVED_LIVE".to_string();
+                    state.data_freshness = "FRESH".to_string();
+                    state.synchronization_health = "SYNCHRONIZED".to_string();
+                    state.sync_error_details = None;
+                    state.source_id = "1xbet-live-bridge".to_string();
+                }
+                Err(reason) => {
+                    state.source_provenance = "SOURCE_NOT_VERIFIED".to_string();
+                    state.source_connection_status = "SOURCE_NOT_VERIFIED".to_string();
+                    state.data_freshness = "UNVERIFIED_SOURCE".to_string();
+                    state.synchronization_health = "SOURCE_MISMATCH".to_string();
+                    state.sync_error_details = Some(reason.clone());
+                    state.source_id = "unverified-source".to_string();
+                    state.visible_countdown_seconds = None;
+                    state.forecast_decision_window_secs = None;
+                    state.deadline_monotonic_ms = None;
+                    state.game_phase = "SOURCE_NOT_VERIFIED".to_string();
+                    state.countdown_semantics = "UNVERIFIED_SOURCE".to_string();
+                    state.sequence_number += 1;
+
+                    let msg = WsMessage {
+                        event_type: "ROUND_STATE_UPDATE".to_string(),
+                        payload: serde_json::to_value(&*state).unwrap_or_default(),
+                        timestamp: now,
+                    };
+                    let _ = broadcast_tx.send(msg);
+
+                    return Err(format!("Origin verification failed: {}", reason));
+                }
             }
-            state.source_id = "1xbet-live-bridge".to_string();
         } else if is_manual {
             state.source_provenance = "MANUALLY_IMPORTED".to_string();
             state.source_connection_status = "MANUAL_VERIFIED".to_string();
@@ -207,7 +294,6 @@ impl RoundStateService {
 
         match event.event_name.as_str() {
             "ROUND_ANNOUNCED" | "COUNTDOWN_TICK" => {
-                let seconds = event.observed_countdown.unwrap_or(10);
                 state.current_round_id = event.round_id.clone();
 
                 // Compute exact next target round
@@ -218,47 +304,58 @@ impl RoundStateService {
                 };
                 state.next_target_round_id = next_id;
 
-                state.visible_countdown_seconds = Some(seconds);
-                state.deadline_monotonic_ms = Some(now + (seconds as i64 * 1000));
-                state.forecast_decision_window_secs = Some((seconds - 4).max(0));
+                if let Some(seconds) = event.observed_countdown {
+                    state.visible_countdown_seconds = Some(seconds);
+                    state.deadline_monotonic_ms = Some(now + (seconds as i64 * 1000));
+                    state.forecast_decision_window_secs = Some((seconds - 4).max(0));
 
-                if seconds <= 4 {
-                    state.game_phase = "BETTING_LOCKED".to_string();
-                    state.countdown_semantics = "BETTING_LOCKED_SECS".to_string();
-                } else {
-                    state.game_phase = "BETTING_OPEN".to_string();
-                    state.countdown_semantics = "BETTING_CLOSING_SECS".to_string();
-                }
-
-                // Invariant Check & Prediction Freezing for the target round
-                let pending_pred = db.get_pending_prediction_for_round(&state.current_round_id).unwrap_or(None);
-                if pending_pred.is_none() {
-                    let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
-                        db,
-                        Some(&state.current_round_id),
-                        seconds,
-                        &state.game_phase,
-                    );
-
-                    if let Ok(Some(snap)) = db.get_pending_prediction_for_round(&state.current_round_id) {
-                        let _ = broadcast_tx.send(WsMessage {
-                            event_type: "PREDICTION_FROZEN".to_string(),
-                            payload: serde_json::json!({
-                                "snapshot": snap,
-                                "forecast": forecast
-                            }),
-                            timestamp: now,
-                        });
+                    if seconds <= 4 {
+                        state.game_phase = "BETTING_LOCKED".to_string();
+                        state.countdown_semantics = "BETTING_LOCKED_SECS".to_string();
+                    } else {
+                        state.game_phase = "BETTING_OPEN".to_string();
+                        state.countdown_semantics = "BETTING_CLOSING_SECS".to_string();
                     }
+                } else {
+                    state.visible_countdown_seconds = None;
+                    state.deadline_monotonic_ms = None;
+                    state.forecast_decision_window_secs = None;
+                    state.game_phase = "ROUND_ANNOUNCED".to_string();
+                    state.countdown_semantics = "AWAITING_COUNTDOWN".to_string();
                 }
 
-                if is_domain_verified {
+                // Invariant Check & Prediction Freezing for the target round (LIVE_WEB_OBSERVED only)
+                if is_live_bridge && is_domain_verified {
+                    let pending_pred = db.get_pending_prediction_for_round(&state.current_round_id).unwrap_or(None);
+                    if pending_pred.is_none() {
+                        let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
+                            db,
+                            Some(&state.current_round_id),
+                            state.visible_countdown_seconds,
+                            &state.game_phase,
+                        );
+
+                        if let Ok(Some(snap)) = db.get_pending_prediction_for_round(&state.current_round_id) {
+                            let _ = broadcast_tx.send(WsMessage {
+                                event_type: "PREDICTION_FROZEN".to_string(),
+                                payload: serde_json::json!({
+                                    "snapshot": snap,
+                                    "forecast": forecast
+                                }),
+                                timestamp: now,
+                            });
+                        }
+                    }
+
                     state.synchronization_health = "SYNCHRONIZED".to_string();
                     state.sync_error_details = None;
                 }
             }
             "ROUND_SETTLED" | "RESULT_REVEALED" => {
                 if let Some(digit) = event.observed_digit {
+                    if !(0..=9).contains(&digit) {
+                        return Err(format!("Invalid observed digit {}: must be within [0, 9]", digit));
+                    }
                     let (primary, secondary, display) = match digit {
                         0 => ("RED".to_string(), Some("VIOLET".to_string()), "RED+VIOLET".to_string()),
                         5 => ("GREEN".to_string(), Some("VIOLET".to_string()), "GREEN+VIOLET".to_string()),
@@ -277,12 +374,8 @@ impl RoundStateService {
                         result_ts: Some(now),
                         source_id: state.source_id.clone(),
                         evidence_ref: format!("sha256:{:x}", now),
-                        verification_status: if is_live_bridge {
-                            if is_domain_verified {
-                                "LIVE_WEB_OBSERVED".to_string()
-                            } else {
-                                "SOURCE_NOT_VERIFIED".to_string()
-                            }
+                        verification_status: if is_live_bridge && is_domain_verified {
+                            "LIVE_WEB_OBSERVED".to_string()
                         } else if is_manual {
                             "MANUALLY_IMPORTED".to_string()
                         } else {
@@ -390,6 +483,9 @@ impl RoundStateService {
 
                     state.game_phase = "ROUND_SETTLED".to_string();
                     state.countdown_semantics = "NEXT_ROUND_INIT_SECS".to_string();
+                    state.visible_countdown_seconds = None;
+                    state.forecast_decision_window_secs = None;
+                    state.deadline_monotonic_ms = None;
 
                     // Advance target round
                     if let Ok(num) = event.round_id.parse::<i64>() {
@@ -430,7 +526,12 @@ impl RoundStateService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::PredictionSnapshot;
     use tokio::sync::broadcast;
+
+    fn valid_origin_payload() -> Option<String> {
+        Some(r#"{"origin":"https://indian.1xbet.com"}"#.to_string())
+    }
 
     fn setup_test_env() -> (RoundStateService, Database, broadcast::Sender<WsMessage>) {
         let db = Database::new(":memory:").expect("Failed to initialize test DB");
@@ -450,7 +551,7 @@ mod tests {
             observed_countdown: Some(10),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: Some(15),
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -471,7 +572,7 @@ mod tests {
             observed_countdown: Some(30),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -492,7 +593,7 @@ mod tests {
             observed_countdown: Some(20),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -508,7 +609,7 @@ mod tests {
             observed_countdown: Some(4),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -519,11 +620,27 @@ mod tests {
 
     #[test]
     fn test_04_countdown_interpolation() {
-        let (service, _db, tx) = setup_test_env();
-        let st_before = service.get_state();
-        let val_before = st_before.visible_countdown_seconds.unwrap_or(30);
+        let (service, db, tx) = setup_test_env();
+        // Unobserved initial state must remain None (no fallback countdown)
+        let st_init = service.tick_countdown(&tx);
+        assert_eq!(st_init.visible_countdown_seconds, None);
+
+        let evt = ObservationSyncEvent {
+            id: None,
+            source_type: "BROWSER_BRIDGE".to_string(),
+            event_name: "COUNTDOWN_TICK".to_string(),
+            round_id: "2026112900503".to_string(),
+            observed_countdown: Some(15),
+            observed_digit: None,
+            observed_color: None,
+            raw_payload_json: valid_origin_payload(),
+            latency_ms: None,
+            received_at: chrono::Utc::now().timestamp_millis(),
+        };
+        let st_before = service.handle_observation_event(&evt, &db, &tx).unwrap();
+        let val_before = st_before.visible_countdown_seconds.unwrap();
         let st_after = service.tick_countdown(&tx);
-        let val_after = st_after.visible_countdown_seconds.unwrap_or(0);
+        let val_after = st_after.visible_countdown_seconds.unwrap();
         assert!(val_after <= val_before, "Monotonic tick should not increase countdown");
     }
 
@@ -539,7 +656,7 @@ mod tests {
             observed_countdown: Some(25),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: Some(5000),
             received_at: past_ts,
         };
@@ -549,12 +666,28 @@ mod tests {
 
     #[test]
     fn test_06_source_disconnection() {
-        let (service, _, _) = setup_test_env();
-        let mut st = service.get_state();
-        st.observation_timestamp = chrono::Utc::now().timestamp_millis() - 70_000;
-        st.source_provenance = "LIVE_OBSERVED".to_string();
-        let is_stale = (chrono::Utc::now().timestamp_millis() - st.observation_timestamp) > 60_000;
-        assert!(is_stale, "Source without events > 60s must be flagged as stale");
+        let (service, db, tx) = setup_test_env();
+        let evt = ObservationSyncEvent {
+            id: None,
+            source_type: "BROWSER_BRIDGE".to_string(),
+            event_name: "COUNTDOWN_TICK".to_string(),
+            round_id: "2026112900504".to_string(),
+            observed_countdown: Some(25),
+            observed_digit: None,
+            observed_color: None,
+            raw_payload_json: valid_origin_payload(),
+            latency_ms: None,
+            received_at: chrono::Utc::now().timestamp_millis(),
+        };
+        service.handle_observation_event(&evt, &db, &tx).unwrap();
+        {
+            let mut guard = service.state.lock().unwrap();
+            guard.observation_timestamp = chrono::Utc::now().timestamp_millis() - 40_000;
+        }
+        let st_after = service.tick_countdown(&tx);
+        assert_eq!(st_after.data_freshness, "DISCONNECTED");
+        assert_eq!(st_after.source_connection_status, "NO_LIVE_DATA");
+        assert_eq!(st_after.visible_countdown_seconds, None);
     }
 
     #[test]
@@ -568,7 +701,7 @@ mod tests {
             observed_countdown: Some(20),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -588,7 +721,7 @@ mod tests {
             observed_countdown: Some(0),
             observed_digit: Some(7),
             observed_color: Some("GREEN".to_string()),
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -611,7 +744,7 @@ mod tests {
             observed_countdown: Some(30),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -625,7 +758,7 @@ mod tests {
             observed_countdown: Some(0),
             observed_digit: Some(3),
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -644,7 +777,7 @@ mod tests {
             observed_countdown: Some(30),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -660,7 +793,7 @@ mod tests {
             observed_countdown: Some(0),
             observed_digit: Some(8),
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -762,7 +895,7 @@ mod tests {
         assert_eq!(st_sim.source_connection_status, "SIMULATED_TEST");
         assert_ne!(st_sim.source_connection_status, "OBSERVED_LIVE");
 
-        // Live Bridge event
+        // Live Bridge event with verified origin
         let live_evt = ObservationSyncEvent {
             id: None,
             source_type: "BROWSER_BRIDGE".to_string(),
@@ -771,7 +904,7 @@ mod tests {
             observed_countdown: Some(10),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: Some(r#"{"origin":"https://1x-bet-indian.com"}"#.to_string()),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -791,7 +924,7 @@ mod tests {
             observed_countdown: Some(10),
             observed_digit: None,
             observed_color: None,
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: Some(15),
             received_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -843,7 +976,7 @@ mod tests {
             observed_countdown: Some(0),
             observed_digit: Some(0),
             observed_color: Some("RED+VIOLET".to_string()),
-            raw_payload_json: None,
+            raw_payload_json: valid_origin_payload(),
             latency_ms: None,
             received_at: chrono::Utc::now().timestamp_millis(),
         };

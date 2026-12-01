@@ -2,6 +2,16 @@
 
 All notable changes to Project Chroma Intelligence are documented in this file.
 
+## [1.3.0] - 2026-12-01
+
+### Security & Integrity Fixes (Post-Release Audit)
+- **Strict URI Origin Verification (`round_state.rs`):** Replaced permissive string trimming with RFC 3986 URI parsing via `axum::http::Uri`; strictly rejects missing/malformed origins, non-HTTPS schemes, userinfo spoofing, localhost (`localhost`, `127.0.0.1`, `[::1]`), and domains outside `indian.1xbet.com` and `1x-bet-indian.com`.
+- **Caller Injection Hardening (`api.rs`):** Quarantines arbitrary `POST /api/rounds/observe` submissions into `UNKNOWN_QUARANTINE`, forces manual imports (`/api/rounds`, `/api/import/json`, `/api/import/csv`) into `MANUALLY_IMPORTED`, and blocks `PUT /api/rounds/:id` promotion to `LIVE_WEB_OBSERVED`.
+- **Database Migration 5 & Query Audit (`db.rs`):** Removed `LIVE_WEB_OBSERVED` defaults and legacy ticker/seed promotions; removed production seed round injection (`seed_initial_data_if_empty`); restricted `get_research_rounds`, `get_all_rounds_chronological`, `/api/stats`, `/api/stats/models`, `/api/rounds`, and counts strictly to `LIVE_WEB_OBSERVED`.
+- **Leak-Free Walk-Forward Validation (`stats.rs`):** Fixed future-data leakage in `compute_next_colour_forecast` (`bss` and `recent_paper_scores`) and `evaluate_models` so every step $t$ evaluates strictly on prior history `0..t`; removed hardcoded probabilities (`0.5226`, `0.501`, `0.651`, `30.0`, `unwrap_or(10)`).
+- **Snapshot ID & Countdown Consistency (`intelligence_orchestrator.rs`, frontend):** Enforced identical `PredictionSnapshot.id` == `immutable_snapshot_token` without duplicating pending snapshots on poll; replaced hardcoded fallback countdowns/durations with nullable telemetry (`None` / `IDLE`).
+- **Adversarial Integration Tests (`tests/adversarial_tests.rs`):** Added end-to-end HTTP and statistical tests verifying origin spoofing, localhost spoofing, caller injection, simulator contamination, and leak-free walk-forward invariance.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

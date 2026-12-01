@@ -58,9 +58,14 @@ export const OverviewModule: React.FC<OverviewProps> = ({ stats, recentRounds, s
           <div className="text-2xl font-bold font-mono text-slate-100">
             {stats?.total_rounds || 0}
           </div>
-          <div className="mt-2 flex items-center text-xs text-emerald-400 space-x-1 font-mono">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>100% Verified Provenance</span>
+          <div className="mt-2 flex items-center text-xs space-x-1 font-mono">
+            {(stats?.total_rounds || 0) > 0 ? (
+              <span className="text-emerald-400 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" /> Verified Live Web Only
+              </span>
+            ) : (
+              <span className="text-slate-400">Awaiting Live Bridge Stream</span>
+            )}
           </div>
         </div>
 

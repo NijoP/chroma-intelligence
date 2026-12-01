@@ -1,37 +1,12 @@
-mod api;
-mod cognitive_bias;
-mod db;
-mod fairness;
-mod game_rules;
-mod intelligence_orchestrator;
-mod models;
-mod round_state;
-mod stats;
-mod ws;
-
-use axum::{
-    routing::{get, post, put},
-    Router,
-};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::broadcast;
-use tower_http::cors::{Any, CorsLayer};
-use crate::{
-    api::{
-        browser_sync_handler, compare_observer_handler, create_paper_bet_handler,
-        create_round_handler, get_advanced_models_handler, get_audit_handler,
-        get_diagnostics_handler, get_evidence_handler, get_game_profiles_handler,
-        get_latest_prediction_handler, get_models_handler, get_next_colour_forecast_handler,
-        get_observation_status_handler, get_paper_bets_handler, get_predictions_handler,
-        get_research_memory_handler, get_round_state_handler, get_rounds_handler,
-        get_stats_handler, health_handler, import_csv_handler, import_json_handler,
-        insert_evidence_handler, observe_round_handler, update_round_handler,
-        verify_fairness_handler, AppState,
-    },
+
+use chroma_backend::{
+    api::AppState,
+    build_app,
     db::Database,
-    models::{ObservationSyncEvent, WsMessage},
+    models::{self, WsMessage},
     round_state::RoundStateService,
-    ws::ws_handler,
 };
 
 #[tokio::main]
@@ -46,9 +21,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let latest_opt = db.get_latest_round_id().unwrap_or(None);
     let initial_round_id = if let Some(lid) = latest_opt {
-        lid.parse::<i64>().unwrap_or(2026112900226) + 1
+        if let Ok(num) = lid.parse::<i64>() {
+            format!("{}", num + 1)
+        } else {
+            format!("{}_next", lid)
+        }
     } else {
-        2026112900001
+        "AWAITING_LIVE_STREAM".to_string()
     };
 
     let latest_rounds = db.get_rounds(1, 0, false).unwrap_or_default();
@@ -61,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         result_ts: r.result_ts.unwrap_or(r.observation_ts),
     });
 
-    let round_state_service = RoundStateService::new(initial_round_id.to_string(), initial_last_result);
+    let round_state_service = RoundStateService::new(initial_round_id, initial_last_result);
 
     let app_state = AppState {
         db: db.clone(),
@@ -81,38 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
-    let app = Router::new()
-        .route("/api/health", get(health_handler))
-        .route("/api/round/state", get(get_round_state_handler))
-        .route("/api/forecast/next", get(get_next_colour_forecast_handler))
-        .route("/api/models/advanced", get(get_advanced_models_handler))
-        .route("/api/observation/status", get(get_observation_status_handler))
-        .route("/api/observation/sync", post(browser_sync_handler))
-        .route("/api/observation/compare", post(compare_observer_handler))
-        .route("/api/diagnostics", get(get_diagnostics_handler))
-        .route("/api/memory", get(get_research_memory_handler))
-        .route("/api/predictions", get(get_predictions_handler))
-        .route("/api/prediction/latest", get(get_latest_prediction_handler))
-        .route("/api/rounds/observe", post(observe_round_handler))
-        .route("/api/rounds", get(get_rounds_handler).post(create_round_handler))
-        .route("/api/rounds/:id", put(update_round_handler))
-        .route("/api/stats", get(get_stats_handler))
-        .route("/api/stats/models", get(get_models_handler))
-        .route("/api/audit", get(get_audit_handler))
-        .route("/api/evidence", get(get_evidence_handler).post(insert_evidence_handler))
-        .route("/api/fairness/verify", post(verify_fairness_handler))
-        .route("/api/paper-bets", get(get_paper_bets_handler).post(create_paper_bet_handler))
-        .route("/api/game-profiles", get(get_game_profiles_handler))
-        .route("/api/import/json", post(import_json_handler))
-        .route("/api/import/csv", post(import_csv_handler))
-        .route("/ws", get(ws_handler))
-        .layer(cors)
-        .with_state(app_state);
+    let app = build_app(app_state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 3001));
     println!("API & WebSocket Server bound to http://{}", addr);

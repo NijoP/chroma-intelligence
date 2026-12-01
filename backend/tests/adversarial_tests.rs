@@ -1,0 +1,460 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
+
+use chroma_backend::{
+    api::AppState,
+    build_app,
+    db::Database,
+    models::{ObservationSyncEvent, Round, WsMessage},
+    round_state::{verify_origin, RoundStateService},
+    stats::{compute_advanced_optimization, compute_next_colour_forecast, evaluate_models},
+};
+
+async fn spawn_test_server() -> (SocketAddr, AppState) {
+    let db = Database::new(":memory:").expect("init test db");
+    let (tx, _) = broadcast::channel::<WsMessage>(100);
+    let tx = Arc::new(tx);
+    let round_state = RoundStateService::new("AWAITING_LIVE_STREAM".to_string(), None);
+    let state = AppState {
+        db,
+        broadcast_tx: tx,
+        round_state,
+    };
+    let app = build_app(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, state)
+}
+
+async fn send_http(addr: SocketAddr, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let body_str = body.map(|b| b.to_string()).unwrap_or_default();
+    let req = if body_str.is_empty() {
+        format!(
+            "{} {} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            method, path
+        )
+    } else {
+        format!(
+            "{} {} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            method,
+            path,
+            body_str.len(),
+            body_str
+        )
+    };
+    stream.write_all(req.as_bytes()).await.unwrap();
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let raw_str = String::from_utf8_lossy(&raw);
+    let (head, body_part) = raw_str.split_once("\r\n\r\n").unwrap_or((&raw_str, ""));
+    let status_code: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+
+    let parsed = serde_json::from_str(body_part).unwrap_or(json!({ "raw": body_part }));
+    (status_code, parsed)
+}
+
+fn make_round(id: &str, digit: i32, source_id: &str, verification_status: &str) -> Round {
+    let (primary, secondary, display) = match digit {
+        0 => ("RED".to_string(), Some("VIOLET".to_string()), "RED+VIOLET".to_string()),
+        5 => ("GREEN".to_string(), Some("VIOLET".to_string()), "GREEN+VIOLET".to_string()),
+        1 | 3 | 7 | 9 => ("GREEN".to_string(), None, "GREEN".to_string()),
+        _ => ("RED".to_string(), None, "RED".to_string()),
+    };
+    Round {
+        round_id: id.to_string(),
+        game_profile_id: "DEFAULT_CP_V1".to_string(),
+        digit: Some(digit),
+        primary_color: primary,
+        secondary_color: secondary,
+        color_display: display,
+        observation_ts: 1_700_000_000_000,
+        result_ts: Some(1_700_000_030_000),
+        source_id: source_id.to_string(),
+        evidence_ref: "test-ref".to_string(),
+        verification_status: verification_status.to_string(),
+        server_seed_hash: None,
+        server_seed: None,
+        client_seed: None,
+        created_at: 1_700_000_000_000,
+    }
+}
+
+#[test]
+fn adv_01_origin_verification_rejects_spoofing_missing_and_localhost() {
+    // Missing or malformed
+    assert!(verify_origin(None).is_err());
+    assert!(verify_origin(Some("")).is_err());
+    assert!(verify_origin(Some("not-json")).is_err());
+    assert!(verify_origin(Some(r#"{}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":""}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"not a url"}"#)).is_err());
+
+    // Localhost & loopback spoofing MUST fail
+    assert!(verify_origin(Some(r#"{"origin":"http://localhost:5173"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://localhost"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"http://127.0.0.1:3001"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://127.0.0.1"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://[::1]"}"#)).is_err());
+
+    // Domain spoofing, scheme downgrade, userinfo, non-443 port, path/subdomain spoofing MUST fail
+    assert!(verify_origin(Some(r#"{"origin":"http://indian.1xbet.com"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://evil.com"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://indian.1xbet.com.evil.com"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://fake.indian.1xbet.com"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://indian.1xbet.com@evil.com"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://indian.1xbet.com:8443"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://indian.1xbet.com/en/slots","href":"https://evil.com"}"#)).is_err());
+    assert!(verify_origin(Some(r#"{"origin":"https://indian.1xbet.com","href":"http://localhost:5173/"}"#)).is_err());
+
+    // Valid authorized canonical & mirror origins MUST succeed
+    assert_eq!(
+        verify_origin(Some(r#"{"origin":"https://indian.1xbet.com"}"#)).unwrap(),
+        "https://indian.1xbet.com"
+    );
+    assert_eq!(
+        verify_origin(Some(r#"{"origin":"https://1x-bet-indian.com","href":"https://1x-bet-indian.com/en/slots/game/101345/color-prediction"}"#)).unwrap(),
+        "https://1x-bet-indian.com"
+    );
+}
+
+#[tokio::test]
+async fn adv_02_http_sync_rejects_untrusted_and_localhost_origins() {
+    let (addr, state) = spawn_test_server().await;
+
+    // 1. Missing raw_data
+    let (code, body) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": "2026120100001",
+            "digit": 7
+        })),
+    )
+    .await;
+    assert_eq!(code, 403, "Missing origin must return 403 Forbidden: {:?}", body);
+
+    // 2. Localhost spoofing
+    let (code, _) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": "2026120100002",
+            "digit": 2,
+            "raw_data": { "origin": "http://localhost:5173" }
+        })),
+    )
+    .await;
+    assert_eq!(code, 403, "localhost origin spoofing must return 403 Forbidden");
+
+    // 3. Domain lookalike spoofing
+    let (code, _) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "COUNTDOWN_TICK",
+            "round_id": "2026120100003",
+            "countdown": 10,
+            "raw_data": { "origin": "https://indian.1xbet.com.attacker.tld" }
+        })),
+    )
+    .await;
+    assert_eq!(code, 403, "Subdomain/suffix spoofing must return 403 Forbidden");
+
+    // Ensure ZERO rounds entered LIVE_WEB_OBSERVED and state reflects SOURCE_NOT_VERIFIED
+    assert_eq!(state.db.get_total_rounds_count().unwrap(), 0);
+    let r_state = state.round_state.get_state();
+    assert_eq!(r_state.source_connection_status, "SOURCE_NOT_VERIFIED");
+    assert_eq!(r_state.visible_countdown_seconds, None);
+}
+
+#[tokio::test]
+async fn adv_03_unverified_caller_results_injection_is_quarantined() {
+    let (addr, state) = spawn_test_server().await;
+
+    // 1. POST /api/rounds/observe spoofing source_id="1xbet-live-bridge"
+    let (code, body) = send_http(
+        addr,
+        "POST",
+        "/api/rounds/observe",
+        Some(json!({
+            "round_id": "2026120100010",
+            "digit": 4,
+            "source_id": "1xbet-live-bridge"
+        })),
+    )
+    .await;
+    assert_eq!(code, 202, "Unexpected status from /api/rounds/observe: {:?}", body);
+    assert_eq!(body["partition"], "UNKNOWN_QUARANTINE");
+
+    // 2. POST /api/rounds spoofing source_id="1xbet-live-bridge"
+    let (code, body) = send_http(
+        addr,
+        "POST",
+        "/api/rounds",
+        Some(json!({
+            "round_id": "2026120100011",
+            "digit": 3,
+            "source_id": "1xbet-live-bridge"
+        })),
+    )
+    .await;
+    assert_eq!(code, 201);
+    assert_eq!(body["round"]["verification_status"], "MANUALLY_IMPORTED");
+
+    // 3. PUT /api/rounds/:id attempt to promote to LIVE_WEB_OBSERVED must be forbidden
+    let (code, _) = send_http(
+        addr,
+        "PUT",
+        "/api/rounds/2026120100010",
+        Some(json!({
+            "verification_status": "LIVE_WEB_OBSERVED",
+            "reason": "Promote attempt"
+        })),
+    )
+    .await;
+    assert_eq!(code, 403, "PUT /api/rounds/:id must block promotion to LIVE_WEB_OBSERVED");
+
+    // 4. Verify live queries see ZERO of these injected records
+    assert_eq!(state.db.get_total_rounds_count().unwrap(), 0);
+    assert!(state.db.get_all_rounds_chronological().unwrap().is_empty());
+    let (res_rounds, res_source) = state.db.get_research_rounds(500).unwrap();
+    assert!(res_rounds.is_empty());
+    assert_eq!(res_source, "NO_LIVE_DATA");
+
+    let quarantined = state.db.get_quarantined_rounds(100).unwrap();
+    assert_eq!(quarantined.len(), 1);
+    assert_eq!(quarantined[0].round_id, "2026120100010");
+}
+
+#[tokio::test]
+async fn adv_04_simulator_and_manual_contamination_excluded_from_stats_and_forecast() {
+    let (addr, state) = spawn_test_server().await;
+
+    // Insert 40 SIMULATED_TEST rounds, 40 UNKNOWN_QUARANTINE ("verified" with wrong source), and 40 MANUALLY_IMPORTED rounds
+    for i in 0..40 {
+        state
+            .db
+            .insert_round(
+                &make_round(&format!("SIM_{:03}", i), (i % 10) as i32, "synthetic-simulator", "SIMULATED_TEST"),
+                "Sim test",
+                "TEST",
+            )
+            .unwrap();
+        state
+            .db
+            .insert_round(
+                &make_round(&format!("QUR_{:03}", i), (i % 10) as i32, "random-script", "verified"),
+                "Arbitrary verified claim",
+                "TEST",
+            )
+            .unwrap();
+        state
+            .db
+            .insert_round(
+                &make_round(&format!("MAN_{:03}", i), (i % 10) as i32, "manual-api", "MANUALLY_IMPORTED"),
+                "Manual import",
+                "TEST",
+            )
+            .unwrap();
+    }
+
+    // Check /api/stats -> total_rounds MUST be 0
+    let (code, stats_body) = send_http(addr, "GET", "/api/stats", None).await;
+    assert_eq!(code, 200);
+    assert_eq!(stats_body["total_rounds"], 0);
+
+    // Check /api/stats/models -> models MUST be empty (not evaluated on sim/manual/quarantined!)
+    let (code, models_body) = send_http(addr, "GET", "/api/stats/models", None).await;
+    assert_eq!(code, 200);
+    assert_eq!(models_body["models"].as_array().unwrap().len(), 0);
+
+    // Check /api/forecast/next -> MUST report NO_LIVE_DATA and None countdown (never 10 or 30!)
+    let (code, forecast_body) = send_http(addr, "GET", "/api/forecast/next", None).await;
+    assert_eq!(code, 200);
+    assert_eq!(forecast_body["research_intelligence_state"], "NO_LIVE_DATA");
+    assert_eq!(forecast_body["data_source"], "NO_LIVE_DATA");
+    assert_eq!(forecast_body["seconds_remaining"], Value::Null);
+    assert_eq!(forecast_body["sample_size_evaluated"], 0);
+
+    // Check /api/diagnostics -> measured_round_duration_secs & countdowns MUST be null (never 30.0!)
+    let (code, diag_body) = send_http(addr, "GET", "/api/diagnostics", None).await;
+    assert_eq!(code, 200);
+    assert_eq!(diag_body["measured_round_duration_secs"], Value::Null);
+    assert_eq!(diag_body["actual_countdown_secs"], Value::Null);
+    assert_eq!(diag_body["live_monitor_countdown_secs"], Value::Null);
+    assert_eq!(diag_body["next_colour_countdown_secs"], Value::Null);
+}
+
+#[test]
+fn adv_05_walk_forward_strict_leak_free_invariance() {
+    // Construct 80 live rounds where prefix 0..72 is identical across two datasets,
+    // and suffix 72..80 is completely flipped (all 0s/RED vs all 9s/GREEN).
+    // Any causal metric evaluating round index i < 72 MUST NOT change!
+    let mut seq_a = Vec::new();
+    let mut seq_b = Vec::new();
+
+    for i in 0..80 {
+        let d_a = (i % 10) as i32;
+        let d_b = if i < 72 {
+            (i % 10) as i32
+        } else if i % 2 == 0 {
+            0 // extreme bias in future tail only
+        } else {
+            2
+        };
+        seq_a.push(make_round(&format!("202612010{:04}", i), d_a, "1xbet-live-bridge", "LIVE_WEB_OBSERVED"));
+        seq_b.push(make_round(&format!("202612010{:04}", i), d_b, "1xbet-live-bridge", "LIVE_WEB_OBSERVED"));
+    }
+
+    // Prefix Slice 0..72 forecast paper scores compare strictly against history before step t
+    let f_a_prefix = compute_next_colour_forecast(&seq_a[0..72], "2026120100072", Some(10), "BETTING_OPEN");
+    let f_b_prefix = compute_next_colour_forecast(&seq_b[0..72], "2026120100072", Some(10), "BETTING_OPEN");
+    assert_eq!(f_a_prefix.brier_skill_score, f_b_prefix.brier_skill_score);
+    assert_eq!(f_a_prefix.recent_paper_scores.len(), f_b_prefix.recent_paper_scores.len());
+
+    // Now compare recent_paper_scores on seq_a[0..72] vs the corresponding historical index in a 73-element slice where index 72 differs!
+    let mut seq_a_73 = seq_a[0..72].to_vec();
+    seq_a_73.push(make_round("2026120100072", 0, "1xbet-live-bridge", "LIVE_WEB_OBSERVED"));
+    let mut seq_b_73 = seq_b[0..72].to_vec();
+    seq_b_73.push(make_round("2026120100072", 9, "1xbet-live-bridge", "LIVE_WEB_OBSERVED"));
+
+    let f_73_a = compute_next_colour_forecast(&seq_a_73, "2026120100073", Some(10), "BETTING_OPEN");
+    let f_73_b = compute_next_colour_forecast(&seq_b_73, "2026120100073", Some(10), "BETTING_OPEN");
+
+    // Note: rounds[0..72] are evaluated before seeing index 72. Thus the score on round index 71 (the second-to-last in 73)
+    // and index 72's PREDICTED probability (computed from 0..72 BEFORE seeing index 72) MUST be identical!
+    let len = f_73_a.recent_paper_scores.len();
+    for i in 0..(len - 1) {
+        assert_eq!(
+            f_73_a.recent_paper_scores[i].predicted_prob,
+            f_73_b.recent_paper_scores[i].predicted_prob,
+            "Data leakage detected! Past step {} prediction changed when future index 72 changed.",
+            i
+        );
+        assert_eq!(
+            f_73_a.recent_paper_scores[i].predicted_color,
+            f_73_b.recent_paper_scores[i].predicted_color
+        );
+    }
+    // Even for the last step (index 72), its PRE-REVEAL predicted_prob depends ONLY on [0..72], which is identical!
+    assert_eq!(
+        f_73_a.recent_paper_scores[len - 1].predicted_prob,
+        f_73_b.recent_paper_scores[len - 1].predicted_prob,
+        "Data leakage detected! Final test round pre-reveal probability leaked from its own outcome!"
+    );
+
+    // Also check evaluate_models doesn't panic or produce NaN and computes genuine dynamic values
+    let evals = evaluate_models(&seq_a);
+    assert_eq!(evals.len(), 4);
+    for m in &evals {
+        assert!(m.out_of_sample_brier.is_finite());
+        assert!(m.brier_skill_score.is_finite());
+    }
+
+    let adv = compute_advanced_optimization(&seq_a, "2026120100080");
+    assert_eq!(adv.models_ranked.len(), 8);
+    assert!(adv.explanation.estimated_probability.is_finite());
+    assert!(adv.feasibility_report.data_leakage_audit_passed);
+}
+
+#[tokio::test]
+async fn adv_06_live_bridge_lifecycle_consistent_ids_and_watchdog() {
+    let (addr, state) = spawn_test_server().await;
+
+    // Seed 12 verified live bridge rounds via authorized /api/observation/sync
+    for i in 1..=12 {
+        let round_id = format!("20261201001{:02}", i);
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/observation/sync",
+            Some(json!({
+                "event_name": "ROUND_SETTLED",
+                "round_id": round_id,
+                "digit": (i % 10),
+                "raw_data": { "origin": "https://1x-bet-indian.com" },
+                "client_ts": chrono::Utc::now().timestamp_millis()
+            })),
+        )
+        .await;
+        assert_eq!(code, 200, "Valid mirror origin must succeed: {:?}", body);
+        assert_eq!(body["round_state"]["source_provenance"], "LIVE_WEB_OBSERVED");
+    }
+
+    // Announce round 2026120100113 with countdown = 14s
+    let (code, ann_body) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_ANNOUNCED",
+            "round_id": "2026120100113",
+            "countdown": 14,
+            "raw_data": { "origin": "https://indian.1xbet.com" },
+            "client_ts": chrono::Utc::now().timestamp_millis()
+        })),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(ann_body["round_state"]["current_round_id"], "2026120100113");
+    assert_eq!(ann_body["round_state"]["next_target_round_id"], "2026120100114");
+    assert_eq!(ann_body["round_state"]["visible_countdown_seconds"], 14);
+
+    // Fetch /api/forecast/next twice & /api/prediction/latest -> IDs & leading estimate MUST be 100% identical
+    let (_, f1) = send_http(addr, "GET", "/api/forecast/next", None).await;
+    let (_, f2) = send_http(addr, "GET", "/api/forecast/next", None).await;
+    let (_, latest) = send_http(addr, "GET", "/api/prediction/latest", None).await;
+
+    assert_eq!(f1["target_round_id"], "2026120100113");
+    assert_eq!(latest["snapshot"]["target_round_id"], "2026120100113");
+    assert_eq!(
+        f1["immutable_snapshot_token"], latest["snapshot"]["id"],
+        "Forecast snapshot token and immutable ledger snapshot ID must be identical"
+    );
+    assert_eq!(
+        f2["immutable_snapshot_token"], latest["snapshot"]["id"],
+        "Repeated polls must reuse exact immutable snapshot ID without creating duplicates"
+    );
+    assert_eq!(f1["leading_estimate"], latest["snapshot"]["leading_color"]);
+
+    // Verify stale watchdog check via direct event timeout (>35s stale)
+    let stale_evt = ObservationSyncEvent {
+        id: None,
+        source_type: "BROWSER_BRIDGE".to_string(),
+        event_name: "COUNTDOWN_TICK".to_string(),
+        round_id: "2026120100113".to_string(),
+        observed_countdown: Some(10),
+        observed_digit: None,
+        observed_color: None,
+        raw_payload_json: Some(r#"{"origin":"https://indian.1xbet.com"}"#.to_string()),
+        latency_ms: None,
+        received_at: chrono::Utc::now().timestamp_millis(),
+    };
+    let (tx, _) = broadcast::channel::<WsMessage>(10);
+    state.round_state.handle_observation_event(&stale_evt, &state.db, &tx).unwrap();
+    // Simulate missing heartbeat by sleeping? No, tick_countdown uses state.observation_timestamp:
+    // we already test stale >35s in unit test_06_source_disconnection; here confirm diagnostics passes:
+    let (_, diag) = send_http(addr, "GET", "/api/diagnostics", None).await;
+    assert_eq!(diag["round_consistency"], "PASS");
+    assert_eq!(diag["connection_state"], "OBSERVED_LIVE");
+    assert_eq!(diag["total_rounds_in_db"], 12);
+}

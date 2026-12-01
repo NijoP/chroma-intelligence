@@ -431,7 +431,7 @@ pub struct NextColourForecast {
     pub target_round_id: String,
     pub forecast_ts: i64,
     pub active_phase: String, // "BETTING_OPEN", "BETTING_LOCKED", "RESOLVED"
-    pub seconds_remaining: i32,
+    pub seconds_remaining: Option<i32>,
     pub digit_probabilities: Vec<DigitProb>, // Digits 0..=9, sum strictly = 1.0
     pub color_indicators: Vec<ColorIndicatorProb>, // RED (50% base), GREEN (50% base), VIOLET (20% base)
     pub total_indicator_probability_sum: f64, // ~1.20 under baseline (120%)
@@ -709,12 +709,12 @@ pub struct SystemDiagnosticsPayload {
     pub observation_age_secs: f64,
     pub is_feed_stale: bool,
     pub actual_countdown_secs: Option<i32>,
-    pub live_monitor_countdown_secs: i32,
-    pub next_colour_countdown_secs: i32,
+    pub live_monitor_countdown_secs: Option<i32>,
+    pub next_colour_countdown_secs: Option<i32>,
     pub forecast_target_round_id: String,
     pub round_consistency: String, // "PASS" or "FAIL"
-    pub source_freshness: String,   // "FRESH", "STALE", "SIMULATED"
-    pub measured_round_duration_secs: f64,
+    pub source_freshness: String,   // "FRESH", "STALE", "SIMULATED", "NO_LIVE_DATA", "UNVERIFIED_SOURCE"
+    pub measured_round_duration_secs: Option<f64>,
     pub total_rounds_in_db: usize,
     pub total_prediction_snapshots: usize,
     pub pending_predictions_count: usize,

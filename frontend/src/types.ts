@@ -222,7 +222,7 @@ export interface NextColourForecast {
   target_round_id: string;
   forecast_ts: number;
   active_phase: string;
-  seconds_remaining: number;
+  seconds_remaining: number | null;
   digit_probabilities: DigitProb[];
   color_indicators: ColorIndicatorProb[];
   total_indicator_probability_sum: number;
@@ -519,12 +519,12 @@ export interface SystemDiagnosticsPayload {
   observation_age_secs: number;
   is_feed_stale: boolean;
   actual_countdown_secs: number | null;
-  live_monitor_countdown_secs: number;
-  next_colour_countdown_secs: number;
+  live_monitor_countdown_secs: number | null;
+  next_colour_countdown_secs: number | null;
   forecast_target_round_id: string;
   round_consistency: string;
   source_freshness: string;
-  measured_round_duration_secs: number;
+  measured_round_duration_secs: number | null;
   total_rounds_in_db: number;
   total_prediction_snapshots: number;
   pending_predictions_count: number;

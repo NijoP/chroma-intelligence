@@ -137,11 +137,13 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
     ? forecast.recent_paper_scores[0]
     : undefined;
 
-  // Target Round consistency check - Active betting round is the forecast target!
+  // Target Round & Snapshot ID consistency check - Active betting round is the forecast target!
   const authoritativeTargetRound = roundState?.current_round_id || forecast.target_round_id;
+  const isRealRoundId = Boolean(authoritativeTargetRound && authoritativeTargetRound !== "AWAITING_LIVE_STREAM" && authoritativeTargetRound !== "AWAITING_TARGET");
   const snapshotTargetRound = latestSnapshot?.target_round_id;
-  const hasTargetMismatch = snapshotTargetRound && authoritativeTargetRound !== snapshotTargetRound;
-  const hasPickDivergence = latestSnapshot && !forecast.baseline_retained && latestSnapshot.leading_color !== forecast.leading_estimate;
+  const hasTargetMismatch = !isNoLiveData && snapshotTargetRound && isRealRoundId && authoritativeTargetRound !== snapshotTargetRound;
+  const hasSnapshotIdMismatch = !isNoLiveData && latestSnapshot && forecast.immutable_snapshot_token && !forecast.immutable_snapshot_token.startsWith("NO_SNAPSHOT_") && latestSnapshot.id !== forecast.immutable_snapshot_token;
+  const hasPickDivergence = !isNoLiveData && latestSnapshot && !forecast.baseline_retained && latestSnapshot.leading_color !== forecast.leading_estimate;
 
   // Provenance formatting
   const provenance = roundState?.source_provenance || "NO_LIVE_DATA";
@@ -258,22 +260,24 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             </span>
           </div>
 
-          {/* Tile 2: Current Observed Round */}
+          {/* Tile 2: Current Observed Round (Forecast Target) */}
           <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800/80 space-y-1">
-            <span className="text-[10px] text-slate-500 uppercase font-semibold block">Current Round</span>
-            <span className="text-sm font-bold text-slate-100 block">
-              {roundState?.current_round_id ? `#${roundState.current_round_id}` : "Awaiting Stream"}
+            <span className="text-[10px] text-slate-500 uppercase font-semibold block">Active Target Round</span>
+            <span className="text-sm font-bold text-emerald-400 block">
+              {isRealRoundId && !isNoLiveData ? `#${authoritativeTargetRound}` : "Awaiting Stream"}
             </span>
-            <span className="text-[10px] text-slate-500 block">Active Ingest Window</span>
+            <span className="text-[10px] text-slate-500 block">Current Betting / Forecast Target</span>
           </div>
 
-          {/* Tile 3: Next Target Round */}
+          {/* Tile 3: Subsequent Round */}
           <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800/80 space-y-1">
-            <span className="text-[10px] text-slate-500 uppercase font-semibold block">Next Target Round</span>
-            <span className="text-sm font-bold text-emerald-400 block">
-              {authoritativeTargetRound ? `#${authoritativeTargetRound}` : "Awaiting Stream"}
+            <span className="text-[10px] text-slate-500 uppercase font-semibold block">Following Round</span>
+            <span className="text-sm font-bold text-slate-100 block">
+              {roundState?.next_target_round_id && roundState.next_target_round_id !== "AWAITING_LIVE_STREAM" && !isNoLiveData
+                ? `#${roundState.next_target_round_id}`
+                : "Awaiting Stream"}
             </span>
-            <span className="text-[10px] text-slate-500 block">Forecast Horizon Target</span>
+            <span className="text-[10px] text-slate-500 block">Next Queue Round</span>
           </div>
 
           {/* Tile 4: Actual Countdown */}
@@ -340,7 +344,7 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
       {/* ========================================================= */}
       {/* TARGET INVARIANT / SYNCHRONIZATION ALERT BANNER           */}
       {/* ========================================================= */}
-      {(hasTargetMismatch || hasPickDivergence || roundState?.synchronization_health === "TARGET_MISMATCH") && (
+      {(hasTargetMismatch || hasSnapshotIdMismatch || hasPickDivergence || roundState?.synchronization_health === "TARGET_MISMATCH") && (
         <div className="bg-rose-500/15 border border-rose-500/40 rounded-xl p-4 flex items-start space-x-3 text-rose-300 text-xs font-mono shadow-lg">
           <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
@@ -350,6 +354,9 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             <p className="text-slate-300">
               Authoritative Round: <span className="text-rose-300 font-bold">#{authoritativeTargetRound}</span> | 
               Snapshot Target: <span className="text-rose-300 font-bold">#{snapshotTargetRound || "N/A"}</span>
+              {hasSnapshotIdMismatch && (
+                <span> — ID Divergence: Forecast={forecast.immutable_snapshot_token} vs Ledger={latestSnapshot?.id}</span>
+              )}
               {hasPickDivergence && (
                 <span> — Pick Divergence: Forecast={forecast.leading_estimate} vs Ledger={latestSnapshot?.leading_color}</span>
               )}
@@ -619,7 +626,9 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-4 border-t border-slate-800/80 font-mono text-xs">
           <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/80">
             <span className="text-[10px] text-slate-500 uppercase font-semibold block">TARGET ROUND</span>
-            <span className="font-bold text-emerald-400 text-sm">#{authoritativeTargetRound}</span>
+            <span className="font-bold text-emerald-400 text-sm">
+              {isRealRoundId && !isNoLiveData ? `#${authoritativeTargetRound}` : "AWAITING STREAM"}
+            </span>
           </div>
 
           <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/80">
@@ -639,11 +648,13 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/80">
             <span className="text-[10px] text-slate-500 uppercase font-semibold block">DATA SOURCE</span>
             <span className={`font-bold text-xs uppercase px-1.5 py-0.5 rounded inline-block ${
-              effectiveDataSource === "VERIFIED"
+              effectiveDataSource === "LIVE_WEB_OBSERVED" || effectiveDataSource === "VERIFIED"
                 ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                : effectiveDataSource === "IMPORTED"
+                : effectiveDataSource === "SOURCE_NOT_VERIFIED"
+                ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                : effectiveDataSource === "MANUALLY_IMPORTED" || effectiveDataSource === "IMPORTED"
                 ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
-                : "bg-purple-500/20 text-purple-300 border border-purple-500/30"
+                : "bg-slate-800 text-slate-300 border border-slate-700"
             }`}>
               {effectiveDataSource}
             </span>
@@ -651,38 +662,42 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
         </div>
 
         {/* Immutable Snapshot Verification Bar */}
-        {latestSnapshot && (
+        {!isNoLiveData && (
           <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-slate-400">
             <div className="flex items-center space-x-2">
               <span className="text-[10px] text-purple-400 font-bold uppercase tracking-wider">
                 FROZEN SNAPSHOT:
               </span>
-              <span className="text-slate-300 font-mono text-[11px] truncate max-w-[200px]" title={latestSnapshot.id}>
-                {latestSnapshot.id}
+              <span className="text-slate-300 font-mono text-[11px] truncate max-w-[240px]" title={latestSnapshot?.id || forecast.immutable_snapshot_token}>
+                {latestSnapshot?.id || forecast.immutable_snapshot_token}
               </span>
-              <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
-                latestSnapshot.status === "PENDING"
-                  ? "bg-purple-500/20 text-purple-300 border border-purple-500/30"
-                  : latestSnapshot.evaluated_outcome === "CORRECT"
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                  : "bg-rose-500/20 text-rose-300 border border-rose-500/30"
-              }`}>
-                {latestSnapshot.status === "SETTLED" ? (latestSnapshot.evaluated_outcome || "SETTLED") : latestSnapshot.status}
-              </span>
+              {latestSnapshot && (
+                <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                  latestSnapshot.status === "PENDING"
+                    ? "bg-purple-500/20 text-purple-300 border border-purple-500/30"
+                    : latestSnapshot.evaluated_outcome === "CORRECT"
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                    : "bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                }`}>
+                  {latestSnapshot.status === "SETTLED" ? (latestSnapshot.evaluated_outcome || "SETTLED") : latestSnapshot.status}
+                </span>
+              )}
             </div>
 
-            <div className="flex items-center space-x-3 text-[11px]">
-              <span>Frozen Pick:</span>
-              <span className={`font-bold ${
-                latestSnapshot.leading_color === "RED"
-                  ? "text-red-400"
-                  : latestSnapshot.leading_color === "GREEN"
-                  ? "text-emerald-400"
-                  : "text-slate-300"
-              }`}>
-                {latestSnapshot.leading_color} ({(latestSnapshot.leading_prob * 100).toFixed(1)}%)
-              </span>
-            </div>
+            {latestSnapshot && (
+              <div className="flex items-center space-x-3 text-[11px]">
+                <span>Frozen Pick:</span>
+                <span className={`font-bold ${
+                  latestSnapshot.leading_color === "RED"
+                    ? "text-red-400"
+                    : latestSnapshot.leading_color === "GREEN"
+                    ? "text-emerald-400"
+                    : "text-slate-300"
+                }`}>
+                  {latestSnapshot.leading_color} ({(latestSnapshot.leading_prob * 100).toFixed(1)}%)
+                </span>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -812,7 +827,9 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             <span className="text-[10px] text-purple-400 uppercase font-bold block">Why Is The System Waiting?</span>
             <p className="text-slate-300 leading-relaxed">
               {forecast.evidence_explanation?.why_waiting ||
-                `Active betting window open with ${displayCountdown}s remaining. Prediction decision cutoff at T-4s.`}
+                (displayCountdown !== null
+                  ? `Active betting window open with ${displayCountdown}s remaining. Prediction decision cutoff at T-4s.`
+                  : "Awaiting live game countdown observation from authorized browser bridge.")}
             </p>
           </div>
 
@@ -1032,7 +1049,7 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
               <span className="text-slate-500">Uniform: 10.0%</span>
             </div>
             <div className="text-[11px] text-slate-500">
-              Top-2 Accuracy: {(activeModel?.top2_accuracy_digit * 100 || 38.4).toFixed(1)}%
+              Top-2 Accuracy: {activeModel ? `${(activeModel.top2_accuracy_digit * 100).toFixed(1)}%` : "—"}
             </div>
           </div>
 
@@ -1081,26 +1098,34 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
             <span className="text-slate-500 text-[10px] uppercase font-bold block">Observation Provenance</span>
             <span className={`font-bold block ${
-              provenance === "LIVE_OBSERVED"
+              provenance === "LIVE_WEB_OBSERVED" || provenance === "LIVE_OBSERVED"
                 ? "text-emerald-400"
-                : provenance === "MANUAL_VERIFIED"
+                : provenance === "SOURCE_NOT_VERIFIED"
+                ? "text-amber-400"
+                : provenance === "MANUALLY_IMPORTED" || provenance === "MANUAL_VERIFIED"
                 ? "text-cyan-400"
-                : "text-purple-400"
+                : "text-slate-400"
             }`}>
               {provenance}
             </span>
             <span className="text-[10px] text-slate-500 block">
-              {provenance === "SIMULATED_TEST" ? "Isolated Synthetic Stream" : "Authenticated Observation"}
+              {provenance === "LIVE_WEB_OBSERVED"
+                ? "Verified 1xBet Live Stream"
+                : provenance === "SOURCE_NOT_VERIFIED"
+                ? "Rejected Origin"
+                : "Awaiting Authorized Bridge"}
             </span>
           </div>
 
           <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
             <span className="text-slate-500 text-[10px] uppercase font-bold block">Observation Age</span>
             <span className="text-slate-200 font-bold block">
-              {roundState ? Math.max(0, Math.round((Date.now() - roundState.observation_timestamp) / 1000)) : 0}s ago
+              {roundState && roundState.observation_timestamp > 0
+                ? `${Math.max(0, Math.round((Date.now() - roundState.observation_timestamp) / 1000))}s ago`
+                : "Awaiting Live Frame"}
             </span>
             <span className="text-[10px] text-slate-500 block">
-              Seq #{roundState?.sequence_number || 1} • Heartbeat Active
+              Seq #{roundState?.sequence_number || 1} • {isLiveConnected ? "Heartbeat Active" : "Bridge Standby"}
             </span>
           </div>
         </div>
