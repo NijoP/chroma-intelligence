@@ -687,7 +687,7 @@ pub async fn browser_sync_handler(
     let raw_payload_json = payload.raw_data.as_ref().map(|v| v.to_string());
     let latency_ms = payload.client_ts.map(|cts| (now - cts).max(0));
 
-    // 1. Record incoming event in observation stream
+    // 1. Verify & delegate to Authoritative Round State Service BEFORE recording event
     let sync_event = ObservationSyncEvent {
         id: None,
         source_type: "BROWSER_BRIDGE".to_string(),
@@ -700,11 +700,11 @@ pub async fn browser_sync_handler(
         latency_ms,
         received_at: now,
     };
-    let _ = state.db.insert_observation_event(&sync_event);
 
     // 2. Delegate to Authoritative Round State Service
     match state.round_state.handle_observation_event(&sync_event, &state.db, &state.broadcast_tx) {
         Ok(r_state) => {
+            let _ = state.db.insert_observation_event(&sync_event);
             let measured_duration = state.db.get_measured_round_duration_secs();
             let telemetry = ConnectionTelemetry {
                 connection_state: r_state.source_connection_status.clone(),

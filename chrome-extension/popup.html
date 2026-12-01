@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Chroma Live Bridge</title>
+  <style>
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 14px;
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+    }
+    h1 {
+      margin: 0 0 8px 0;
+      font-size: 13px;
+      color: #34d399;
+      letter-spacing: 0.04em;
+    }
+    .card {
+      background: #020617;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      margin: 4px 0;
+      gap: 8px;
+    }
+    .label { color: #64748b; }
+    .val { color: #f8fafc; font-weight: 600; text-align: right; word-break: break-all; }
+    .ok { color: #34d399; }
+    .warn { color: #fbbf24; }
+    .err { color: #fb7185; font-size: 11px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <h1>CHROMA LIVE BRIDGE v1.0</h1>
+  <div class="card">
+    <div class="row"><span class="label">Backend Target</span><span class="val">127.0.0.1:3001</span></div>
+    <div class="row"><span class="label">Status</span><span id="status" class="val warn">Checking...</span></div>
+    <div class="row"><span class="label">Tab Origin</span><span id="tabOrigin" class="val">—</span></div>
+    <div class="row"><span class="label">Frame Origin</span><span id="frameOrigin" class="val">—</span></div>
+    <div class="row"><span class="label">Events Sent</span><span id="sentCount" class="val">0</span></div>
+    <div class="row"><span class="label">Last Event</span><span id="lastEvt" class="val">—</span></div>
+    <div class="row"><span class="label">Last Round</span><span id="lastRound" class="val">—</span></div>
+    <div id="errBox" class="err"></div>
+  </div>
+  <div style="color:#94a3b8;font-size:11px;line-height:1.4">
+    Keep your authorized 1xBet Color Prediction tab open. Refresh the 1xBet tab once after loading this extension.
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -504,6 +504,15 @@ impl RoundStateService {
                     });
                 }
             }
+            "BRIDGE_ATTACHED" | "BRIDGE_PROBE" => {
+                if is_live_bridge && is_domain_verified {
+                    if state.source_connection_status != "OBSERVED_LIVE" {
+                        state.source_connection_status = "SYNCING".to_string();
+                        state.synchronization_health = "BRIDGE_ATTACHED".to_string();
+                    }
+                    state.sync_error_details = None;
+                }
+            }
             _ => {}
         }
 
