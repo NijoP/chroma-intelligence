@@ -40,13 +40,13 @@
   }
 
   function sanitize(value, depth) {
-    if (depth > 6 || value === null || value === undefined) return value;
+    if (depth > 8 || value === null || value === undefined) return value;
     if (typeof value === "string") {
       return value.length > 300 ? value.slice(0, 300) + "..." : value;
     }
     if (typeof value !== "object") return value;
     if (Array.isArray(value)) {
-      return value.slice(0, 25).map((item) => sanitize(item, depth + 1));
+      return value.slice(0, 30).map((item) => sanitize(item, depth + 1));
     }
     const out = {};
     for (const [k, v] of Object.entries(value)) {
@@ -89,6 +89,12 @@
     } catch (_) {}
   }
 
+  function colorForDigit(digit) {
+    if (digit === 0) return "RED+VIOLET";
+    if (digit === 5) return "GREEN+VIOLET";
+    return digit % 2 === 0 ? "RED" : "GREEN";
+  }
+
   // Generic schema-less Protobuf wire-format decoder (for JILI binary WebSocket frames)
   function readVarint(bytes, pos) {
     let val = 0n;
@@ -108,11 +114,11 @@
   }
 
   function decodeProtoMessage(bytes, depth) {
-    if (depth > 4 || !bytes || bytes.length === 0) return null;
+    if (depth > 6 || !bytes || bytes.length === 0) return null;
     const result = {};
     let pos = 0;
     let fieldCount = 0;
-    while (pos < bytes.length && fieldCount < 60) {
+    while (pos < bytes.length && fieldCount < 100) {
       const tag = readVarint(bytes, pos);
       if (!tag || typeof tag.value !== "number" || tag.value <= 0) return null;
       pos = tag.next;
@@ -141,8 +147,7 @@
         const slice = bytes.subarray(pos, pos + len);
         pos += len;
 
-        // Try nested message first (only if >= 2 bytes and parses cleanly to end)
-        const nested = len >= 2 && len <= 1200 ? decodeProtoMessage(slice, depth + 1) : null;
+        const nested = len >= 2 && len <= 32768 ? decodeProtoMessage(slice, depth + 1) : null;
         if (nested && Object.keys(nested).length > 0) {
           val = nested;
         } else {
@@ -174,7 +179,7 @@
 
       if (Object.prototype.hasOwnProperty.call(result, key)) {
         if (Array.isArray(result[key])) {
-          if (result[key].length < 15) result[key].push(val);
+          if (result[key].length < 25) result[key].push(val);
         } else {
           result[key] = [result[key], val];
         }
@@ -202,14 +207,72 @@
     return undefined;
   }
 
-  let lastProbeAt = 0;
   let lastRoundTickKey = "";
   let lastSettledRound = "";
+  let probeWindowStart = 0;
+  let probeCountInWindow = 0;
+
+  function canEmitProbe() {
+    const now = Date.now();
+    if (now - probeWindowStart > 60_000) {
+      probeWindowStart = now;
+      probeCountInWindow = 0;
+    }
+    if (probeCountInWindow >= 40) return false;
+    probeCountInWindow += 1;
+    return true;
+  }
+
+  function handleJiliProtoPacket(proto, byteLen, endpointUrl) {
+    if (!proto || typeof proto !== "object") return false;
+    const cleanEndpoint = redactUrl(endpointUrl);
+
+    // Command 12 (f1 === 12): JILI Color Prediction Round Result / Settlement
+    // Verified schema: f2.f8 = roundId (e.g. 375961477204093), f2.f1 = digit (omitted by proto3 when 0), f2.f9 = price
+    if (proto.f1 === 12 && proto.f2 && typeof proto.f2 === "object" && proto.f2.f8 !== undefined) {
+      const f2 = proto.f2;
+      const roundId = String(f2.f8);
+      const digit = f2.f1 !== undefined ? Number(f2.f1) : 0;
+      if (Number.isInteger(digit) && digit >= 0 && digit <= 9 && lastSettledRound !== roundId) {
+        lastSettledRound = roundId;
+        postToRelay("ROUND_SETTLED", {
+          round_id: roundId,
+          digit,
+          color: colorForDigit(digit),
+          raw_data: {
+            transport: "ws:jili-proto-12",
+            endpoint: cleanEndpoint,
+            price: f2.f9,
+            hash_f4: f2.f4,
+            hash_f6: f2.f6,
+            hash_f7: f2.f7,
+          },
+        });
+      }
+      return true;
+    }
+
+    // Log any other non-ping game WS packet (e.g. f1=200 initial state or round-open/countdown) without dropping bursts
+    if (cleanEndpoint.includes("/colorpred/") && canEmitProbe()) {
+      postToRelay("BRIDGE_PROBE", {
+        round_id: "JILI_CMD_" + (proto.f1 !== undefined ? proto.f1 : "UNKNOWN"),
+        raw_data: {
+          transport: "ws:proto",
+          endpoint: cleanEndpoint,
+          byte_len: byteLen,
+          proto: sanitize(proto, 0),
+        },
+      });
+    }
+    return false;
+  }
 
   function inspectStructuredPayload(obj, transport, endpointUrl) {
     if (!obj || typeof obj !== "object") return;
 
     const cleanEndpoint = redactUrl(endpointUrl);
+    if (/(VIPGet|import-map|mission|loading)/i.test(cleanEndpoint)) return;
+
     const rawRound = findFirstKey(
       obj,
       ["roundId", "round_id", "period", "issue", "qishu", "drawId", "roundNo", "gameNo", "round"],
@@ -238,18 +301,10 @@
 
     if (roundId && parsedDigit !== undefined && lastSettledRound !== roundId) {
       lastSettledRound = roundId;
-      const color =
-        parsedDigit === 0
-          ? "RED+VIOLET"
-          : parsedDigit === 5
-          ? "GREEN+VIOLET"
-          : parsedDigit % 2 === 0
-          ? "RED"
-          : "GREEN";
       postToRelay("ROUND_SETTLED", {
         round_id: roundId,
         digit: parsedDigit,
-        color,
+        color: colorForDigit(parsedDigit),
         raw_data: { transport, endpoint: cleanEndpoint, frame_keys: Object.keys(obj).slice(0, 15) },
       });
       return;
@@ -268,9 +323,7 @@
       return;
     }
 
-    const now = Date.now();
-    if (isIframe && now - lastProbeAt > 250) {
-      lastProbeAt = now;
+    if (isIframe && canEmitProbe()) {
       postToRelay("BRIDGE_PROBE", {
         round_id: roundId || "PROBE_FRAME",
         raw_data: {
@@ -285,6 +338,9 @@
 
   function decodeAndInspectText(text, transport, endpointUrl) {
     if (!text || typeof text !== "string") return;
+    const cleanEndpoint = redactUrl(endpointUrl);
+    if (/(import-map|\.json$|\/api\/env)/i.test(cleanEndpoint)) return;
+
     let trimmed = text.trim();
     const sioMatch = trimmed.match(/^\d+(?:\/[^,]+,)?(\[.*\]|\{.*\})$/s);
     if (sioMatch) trimmed = sioMatch[1];
@@ -304,23 +360,13 @@
         return;
       } catch (_) {}
     }
-
-    const now = Date.now();
-    if (isIframe && now - lastProbeAt > 500 && trimmed.length > 4) {
-      lastProbeAt = now;
-      postToRelay("BRIDGE_PROBE", {
-        round_id: "PROBE_TEXT",
-        raw_data: {
-          transport,
-          endpoint: redactUrl(endpointUrl),
-          text_preview: trimmed.slice(0, 180),
-        },
-      });
-    }
   }
 
   function inspectBinary(buf, transport, endpointUrl) {
     try {
+      const cleanEndpoint = redactUrl(endpointUrl);
+      if (/(\.bin$|VIPGet)/i.test(cleanEndpoint)) return;
+
       const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
       // Ignore <= 4 byte heartbeat pings completely
       if (bytes.length <= 4) return;
@@ -334,9 +380,11 @@
       }
 
       const proto = decodeProtoMessage(bytes, 0);
-      const now = Date.now();
-      if (isIframe && now - lastProbeAt > 150) {
-        lastProbeAt = now;
+      if (proto && handleJiliProtoPacket(proto, bytes.length, endpointUrl)) {
+        return;
+      }
+
+      if (isIframe && cleanEndpoint.includes("/colorpred/") && canEmitProbe()) {
         const hexPreview = Array.from(bytes.slice(0, 96))
           .map((b) => b.toString(16).padStart(2, "0"))
           .join(" ");
@@ -344,7 +392,7 @@
           round_id: "PROBE_PROTO",
           raw_data: {
             transport: transport + ":proto",
-            endpoint: redactUrl(endpointUrl),
+            endpoint: cleanEndpoint,
             byte_len: bytes.length,
             proto: proto || null,
             hex_prefix: hexPreview,
@@ -470,12 +518,14 @@
     };
   }
 
-  postToRelay("BRIDGE_ATTACHED", {
-    round_id: isIframe ? "IFRAME_ATTACHED" : "TOP_ATTACHED",
-    raw_data: {
-      transport: "lifecycle",
-      is_iframe: isIframe,
-      frame_host: location.hostname,
-    },
-  });
+  if (isTopAuthorized || location.hostname.includes("prospernest888.com")) {
+    postToRelay("BRIDGE_ATTACHED", {
+      round_id: isIframe ? "IFRAME_ATTACHED" : "TOP_ATTACHED",
+      raw_data: {
+        transport: "lifecycle",
+        is_iframe: isIframe,
+        frame_host: location.hostname,
+      },
+    });
+  }
 })();
