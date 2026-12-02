@@ -265,6 +265,8 @@ export class OpenRouterGatewayClient {
                     model: this.cfg.modelId,
                     messages,
                     stream: true,
+                    maxTokens: 600,
+                    reasoning: { effort: "low" },
                   },
                 },
                 { signal: controller.signal }
