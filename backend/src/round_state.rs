@@ -9,7 +9,11 @@ use crate::{
     },
 };
 
-pub const AUTHORIZED_GAME_HOSTS: [&str; 2] = ["indian.1xbet.com", "1x-bet-indian.com"];
+pub const AUTHORIZED_GAME_HOSTS: [&str; 3] = [
+    "indian.1xbet.com",
+    "1x-bet-indian.com",
+    "wbgame.prospernest888.com",
+];
 
 /// Strictly verify that an incoming observation payload carries a well-formed HTTPS URI
 /// matching one of the two independently verified authorized 1xBet origins.
@@ -76,16 +80,18 @@ pub fn verify_origin(raw_payload_json: Option<&str>) -> Result<String, String> {
         ));
     }
 
-    // If href is also supplied in payload, ensure its origin host matches identically
+    // If href is also supplied in payload, ensure it uses HTTPS and an authorized 1xBet/JILI game host
     if let Some(href) = v.get("href").and_then(|h| h.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
         let href_uri: Uri = href
             .parse()
             .map_err(|_| format!("Malformed href URI in payload: {}", href))?;
         let href_scheme = href_uri.scheme_str().unwrap_or("");
         let href_host = href_uri.host().map(|h| h.to_ascii_lowercase()).unwrap_or_default();
-        if !href_scheme.eq_ignore_ascii_case("https") || href_host != host {
+        if !href_scheme.eq_ignore_ascii_case("https")
+            || !AUTHORIZED_GAME_HOSTS.contains(&href_host.as_str())
+        {
             return Err(format!(
-                "Payload href '{}' conflicts with verified origin '{}'",
+                "Payload href '{}' is not an authorized 1xBet/JILI HTTPS host (origin '{}')",
                 href, host
             ));
         }

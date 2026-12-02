@@ -2060,7 +2060,7 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
         ModelMeta { family: "E", id: "MARKOV_1ST_ORDER", name: "1st-Order Markov Transition", desc: "Conditional next-colour transition P(next | last) with Beta(10,10) smoothing." },
         ModelMeta { family: "F", id: "SEQ_BACKOFF_M3", name: "Higher-Order Sequence Backoff (M3->M1)", desc: "3-gram -> 2-gram -> 1-gram hierarchical backoff sequence estimator." },
         ModelMeta { family: "G", id: "STREAK_CONDITIONED", name: "Streak-Conditioned Estimator", desc: "Conditioned empirically on current colour run length with Beta(10,10) smoothing." },
-        ModelMeta { family: "H", id: "ADAPTIVE_ENSEMBLE", name: "Adaptive OOS Ensemble", desc: "Inverse-Brier weighted blend across candidate families + 25% null shrinkage." },
+        ModelMeta { family: "H", id: "ADAPTIVE_ENSEMBLE", name: "Adaptive OOS Ensemble", desc: "Inverse-Brier weighted blend across candidate families with 80% null shrinkage calibration." },
     ];
     let eval_codes = ["A", "B", "C10", "C20", "C50", "D", "E", "F", "G", "H"];
     let m_cnt = metas.len();
@@ -2073,7 +2073,8 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
     let mut adaptive_hits = Vec::new();
     let mut adaptive_brier_sum = 0.0f64;
     let mut adaptive_ll_sum = 0.0f64;
-    let mut adaptive_cal_sum = 0.0f64;
+    let mut adaptive_pred_prob_sum = 0.0f64;
+    let mut adaptive_actual_hit_sum = 0.0f64;
     let mut adaptive_diffs = Vec::new();
 
     let oos_count = n.saturating_sub(warmup);
@@ -2112,7 +2113,7 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
                 step_probs[j] = eval_base_colour_model_prob(hist, eval_codes[j]);
             }
             let raw_h: f64 = (1..=8).map(|j| weights_h[j - 1] * step_probs[j]).sum::<f64>() / w_tot.max(1e-9);
-            step_probs[9] = 0.25 * 0.50 + 0.75 * raw_h;
+            step_probs[9] = 0.80 * 0.50 + 0.20 * raw_h;
 
             // Evaluate causal Adaptive Champion BEFORE seeing seq[t]
             let champ_pr = step_probs[best_causal_idx].clamp(0.01, 0.99);
@@ -2125,7 +2126,8 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
             adaptive_diffs.push(0.25 - champ_bs);
             let p_true = if actual_r { champ_pr } else { champ_pg };
             adaptive_ll_sum += -(p_true.max(1e-6)).ln();
-            adaptive_cal_sum += ((champ_pr.max(champ_pg)) - if champ_hit { 1.0 } else { 0.0 }).abs();
+            adaptive_pred_prob_sum += champ_pr.max(champ_pg);
+            adaptive_actual_hit_sum += if champ_hit { 1.0 } else { 0.0 };
 
             // Record every candidate model's OOS loss at step t
             for j in 0..m_cnt {
@@ -2157,7 +2159,7 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
         final_w_tot += w;
     }
     let final_raw_h: f64 = (1..=8).map(|j| final_w_h[j - 1] * cur_probs[j]).sum::<f64>() / final_w_tot.max(1e-9);
-    cur_probs[9] = 0.25 * 0.50 + 0.75 * final_raw_h;
+    cur_probs[9] = 0.80 * 0.50 + 0.20 * final_raw_h;
 
     // Select champion among 1..=9 strictly by lowest walk-forward OOS Brier (or EWMA D when oos_count < 5)
     let selected_idx = if oos_count >= 5 {
@@ -2327,7 +2329,13 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
         log_loss: champ_ll,
         baseline_log_loss: 2.0f64.ln(),
         dm_p_value: champ_dm_p,
-        calibration_error: if !adaptive_hits.is_empty() { (adaptive_cal_sum / adaptive_hits.len() as f64).min(1.0) } else { 0.0 },
+        calibration_error: if !adaptive_hits.is_empty() {
+            ((adaptive_pred_prob_sum - adaptive_actual_hit_sum) / adaptive_hits.len() as f64)
+                .abs()
+                .min(1.0)
+        } else {
+            0.0
+        },
     };
 
     WalkForwardAdaptiveOutput {
@@ -2366,12 +2374,12 @@ fn eval_digit_estimator_probs(digits: &[usize], code: &str) -> [f64; 10] {
         return [0.10f64; 10];
     }
     match code {
-        "DIGIT_CUM_5" => {
+        "DIGIT_CUM_15" => {
             let mut cnt = [0usize; 10];
             for &d in digits { cnt[d] += 1; }
-            let denom = n as f64 + 50.0;
+            let denom = n as f64 + 150.0;
             let mut out = [0.10f64; 10];
-            for d in 0..10 { out[d] = (cnt[d] as f64 + 5.0) / denom; }
+            for d in 0..10 { out[d] = (cnt[d] as f64 + 15.0) / denom; }
             out
         }
         "DIGIT_ROLLING_20" => {
@@ -2383,13 +2391,13 @@ fn eval_digit_estimator_probs(digits: &[usize], code: &str) -> [f64; 10] {
             for d in 0..10 { out[d] = (cnt[d] as f64 + 1.0) / denom; }
             out
         }
-        "DIGIT_ROLLING_50" => {
-            let sub = &digits[n.saturating_sub(50)..];
+        "DIGIT_ROLLING_100" => {
+            let sub = &digits[n.saturating_sub(100)..];
             let mut cnt = [0usize; 10];
             for &d in sub { cnt[d] += 1; }
-            let denom = sub.len() as f64 + 20.0;
+            let denom = sub.len() as f64 + 150.0;
             let mut out = [0.10f64; 10];
-            for d in 0..10 { out[d] = (cnt[d] as f64 + 2.0) / denom; }
+            for d in 0..10 { out[d] = (cnt[d] as f64 + 15.0) / denom; }
             out
         }
         "DIGIT_EWMA_095" => {
@@ -2436,9 +2444,9 @@ fn compute_adaptive_digit_bundle(rounds: &[Round], target_red: f64, target_green
     let oos_cnt = n.saturating_sub(warmup);
 
     let specs = [
-        ("DIGIT_CUM_5", "Cumulative Dirichlet (alpha=5)"),
+        ("DIGIT_CUM_15", "Cumulative Dirichlet (alpha=15)"),
         ("DIGIT_ROLLING_20", "Rolling Window (Last 20 Digits)"),
-        ("DIGIT_ROLLING_50", "Rolling Window (Last 50 Digits)"),
+        ("DIGIT_ROLLING_100", "Rolling Window (Last 100 Digits, alpha=15)"),
         ("DIGIT_EWMA_095", "Exponentially Weighted Digits (λ=0.95)"),
         ("DIGIT_MARKOV_1", "1st-Order Digit Markov"),
     ];
