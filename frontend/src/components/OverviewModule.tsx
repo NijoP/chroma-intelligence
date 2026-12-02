@@ -40,7 +40,7 @@ export const OverviewModule: React.FC<OverviewProps> = ({ stats, recentRounds, s
           </div>
           <p className="text-slate-400 leading-relaxed">
             Chroma Intelligence operates in strict observation mode. All metrics are computed locally
-            via rigorous statistical tests (Wald-Wolfowitz Runs, Pearson $\chi^2$ Goodness of Fit,
+            via rigorous statistical tests (Wald-Wolfowitz Runs, Pearson χ² Goodness of Fit,
             Wilson Score Confidence Intervals, Chronological Holdout Out-of-Sample Brier Validation).
             Past observations do not mathematically dictate independent future events.
           </p>
@@ -97,7 +97,7 @@ export const OverviewModule: React.FC<OverviewProps> = ({ stats, recentRounds, s
           </div>
           <div className="text-lg font-bold font-mono">
             {stats?.runs_test.is_random_at_5pct ? (
-              <span className="text-emerald-400">FAIL TO REJECT $H_0$</span>
+              <span className="text-emerald-400">FAIL TO REJECT H₀</span>
             ) : (
               <span className="text-amber-400">NON-RANDOM CLUSTERING</span>
             )}

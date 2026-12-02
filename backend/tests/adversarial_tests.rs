@@ -11,7 +11,7 @@ use chroma_backend::{
     db::Database,
     models::{ObservationSyncEvent, Round, WsMessage},
     round_state::{verify_origin, RoundStateService},
-    stats::{compute_advanced_optimization, compute_next_colour_forecast, evaluate_models},
+    stats::{compute_advanced_optimization, compute_next_colour_forecast, compute_stats, evaluate_models},
 };
 
 async fn spawn_test_server() -> (SocketAddr, AppState) {
@@ -457,4 +457,164 @@ async fn adv_06_live_bridge_lifecycle_consistent_ids_and_watchdog() {
     assert_eq!(diag["round_consistency"], "PASS");
     assert_eq!(diag["connection_state"], "OBSERVED_LIVE");
     assert_eq!(diag["total_rounds_in_db"], 12);
+}
+
+#[tokio::test]
+async fn adv_07_sparse_jili_15_digit_ids_no_oom_and_zero_fake_gaps() {
+    let (addr, state) = spawn_test_server().await;
+    let sparse_ids = [
+        ("376121555204468", 0),
+        ("376121555204471", 3),
+        ("376121555204474", 1),
+        ("376134925204591", 7),
+    ];
+
+    for (idx, (rid, digit)) in sparse_ids.iter().enumerate() {
+        let mut r = make_round(rid, *digit, "1xbet-live-bridge", "LIVE_WEB_OBSERVED");
+        r.observation_ts = 1_796_214_000_000 + (idx as i64) * 21_500;
+        r.result_ts = Some(r.observation_ts);
+        r.created_at = r.observation_ts;
+        state.db.insert_round(&r, "Live sparse JILI", "BRIDGE").unwrap();
+    }
+
+    let rounds = state.db.get_all_rounds_chronological().unwrap();
+    let stats = compute_stats(&rounds);
+    assert_eq!(stats.total_rounds, 4);
+    assert!(
+        stats.missing_rounds_detected.is_empty(),
+        "Sparse 15-digit JILI IDs must never synthesize fake missing rounds: {:?}",
+        stats.missing_rounds_detected
+    );
+    assert!(stats.chronological_order_passed);
+
+    let (code, body) = send_http(addr, "GET", "/api/stats", None).await;
+    assert_eq!(code, 200);
+    assert_eq!(body["total_rounds"], 4);
+    assert_eq!(
+        body["missing_rounds_detected"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn adv_08_empirical_cycle_countdown_sparse_reconciliation_and_heartbeat() {
+    let (addr, state) = spawn_test_server().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let base_ts = now - 250_000;
+
+    // Seed 10 historical spaced JILI live rounds (sparse +3 IDs every 22_000 ms)
+    for i in 0..10 {
+        let round_id = format!("{}", 376134925204500_i64 + i * 3);
+        let ts = base_ts + i * 22_000;
+        let digit = ((i * 3 + 1) % 10) as i32;
+        let mut r = make_round(&round_id, digit, "1xbet-live-bridge", "LIVE_WEB_OBSERVED");
+        r.observation_ts = ts;
+        r.result_ts = Some(ts);
+        r.created_at = ts;
+        state.db.insert_round(&r, "Live sparse JILI", "BRIDGE").unwrap();
+    }
+
+    // Check measured round duration in DB is ~22s
+    let measured = state.db.get_measured_round_duration_secs().unwrap();
+    assert!((measured - 22.0).abs() < 0.1, "Expected 22.0s cycle, got {}", measured);
+
+    // Send 11th round settlement via RoundStateService -> transitions to BETTING_OPEN with empirical cycle & freezes forecast
+    let (tx, _) = broadcast::channel::<WsMessage>(32);
+    let evt = ObservationSyncEvent {
+        id: None,
+        source_type: "BROWSER_BRIDGE".to_string(),
+        event_name: "ROUND_SETTLED".to_string(),
+        round_id: "376134925204530".to_string(),
+        observed_countdown: None,
+        observed_digit: Some(4),
+        observed_color: None,
+        raw_payload_json: Some(r#"{"origin":"https://1x-bet-indian.com"}"#.to_string()),
+        latency_ms: Some(15),
+        received_at: now,
+    };
+    let rs = state
+        .round_state
+        .handle_observation_event(&evt, &state.db, &tx)
+        .unwrap();
+    assert_eq!(rs.game_phase, "BETTING_OPEN");
+    assert_eq!(rs.countdown_semantics, "EMPIRICAL_CYCLE_SECS");
+    assert!(
+        rs.visible_countdown_seconds.unwrap_or(0) >= 18
+            && rs.visible_countdown_seconds.unwrap_or(0) <= 26,
+        "Expected ~22s empirical countdown, got {:?}",
+        rs.visible_countdown_seconds
+    );
+
+    // Next pending prediction was auto-frozen for provisional ID 376134925204531
+    let pending_before = state.db.get_latest_pending_prediction().unwrap().unwrap();
+    assert_eq!(pending_before.target_round_id, "376134925204531");
+    assert!(pending_before.actual_digit.is_none());
+
+    // Now settle with sparse real JILI ID 376134925204536 (differs from 531!)
+    let (code, body) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": "376134925204536",
+            "digit": 8,
+            "raw_data": { "origin": "https://1x-bet-indian.com" },
+            "client_ts": now + 22_000
+        })),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(body["round_state"]["current_round_id"], "376134925204537");
+
+    // Verify the earlier prediction was reconciled onto 376134925204536 and settled!
+    let settled = state
+        .db
+        .get_prediction_snapshots(10)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == pending_before.id)
+        .unwrap();
+    assert_eq!(settled.target_round_id, "376134925204536");
+    assert_eq!(settled.actual_digit, Some(8));
+    assert_eq!(settled.actual_color.as_deref(), Some("RED"));
+    assert_eq!(settled.status, "SETTLED");
+    assert!(settled.evaluated_outcome.is_some());
+    assert!(settled.brier_loss.is_some());
+
+    // BRIDGE_HEARTBEAT keeps feed OBSERVED_LIVE without inserting a round
+    let rounds_before = state.db.get_total_rounds_count().unwrap();
+    let (hb_code, hb_body) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "BRIDGE_HEARTBEAT",
+            "round_id": "HEARTBEAT",
+            "raw_data": { "origin": "https://1x-bet-indian.com", "endpoint": "wss://uat-fish.jlfafafa1.com/colorpred/ws" },
+            "client_ts": chrono::Utc::now().timestamp_millis()
+        })),
+    )
+    .await;
+    assert_eq!(hb_code, 200);
+    assert_eq!(hb_body["round_state"]["source_connection_status"], "OBSERVED_LIVE");
+    assert_eq!(state.db.get_total_rounds_count().unwrap(), rounds_before);
+
+    // Unauthorized BRIDGE_HEARTBEAT must still be rejected
+    let (bad_code, _) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "BRIDGE_HEARTBEAT",
+            "round_id": "HEARTBEAT",
+            "raw_data": { "origin": "https://evil.com" },
+            "client_ts": chrono::Utc::now().timestamp_millis()
+        })),
+    )
+    .await;
+    assert_eq!(bad_code, 403);
 }

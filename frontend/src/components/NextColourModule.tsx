@@ -447,7 +447,10 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
               <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">Game #101345</span>
             </div>
             <p className="text-[11px] font-mono text-slate-500">
-              Active prediction pick is suppressed. Theoretical Bayesian null baseline (50/50) displayed below.
+              Active prediction pick is suppressed
+              {liveCount > 0 && liveCount < 10
+                ? ` (${liveCount}/10 live rounds recorded — stay on Color Prediction tab to resume live feed).`
+                : `. Theoretical Bayesian null baseline (50/50) displayed below.`}
             </p>
           </div>
         ) : isSourceUnverified ? (

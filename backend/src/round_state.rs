@@ -390,17 +390,17 @@ impl RoundStateService {
                     let inserted = db.insert_round(&round, "Authoritative Observation Ingested", &state.source_id).unwrap_or(false);
 
                     // Reconcile and settle pending prediction snapshot for event.round_id
-                    let pending_snap = db.get_pending_prediction_for_round(&event.round_id).unwrap_or(None);
-                    if let Some(snap) = pending_snap {
-                        // Strict invariant check: snapshot target must match settled round
-                        if snap.target_round_id != event.round_id {
-                            state.synchronization_health = "TARGET_MISMATCH".to_string();
-                            state.sync_error_details = Some(format!(
-                                "Forecast target {} does not match settled round {}",
-                                snap.target_round_id, event.round_id
-                            ));
+                    // Supports both exact sequential IDs and sparse composite IDs (e.g. JILI 15-digit IDs).
+                    let exact_pending = db.get_pending_prediction_for_round(&event.round_id).unwrap_or(None);
+                    let (pending_snap, used_sparse_match) = match exact_pending {
+                        Some(s) => (Some(s), false),
+                        None if is_live_bridge && is_domain_verified && inserted => {
+                            (db.get_latest_pending_prediction().unwrap_or(None), true)
                         }
+                        None => (None, false),
+                    };
 
+                    if let Some(snap) = pending_snap {
                         let is_correct = snap.leading_color == primary || secondary.as_deref() == Some(&snap.leading_color);
                         let outcome_str = if is_correct { "CORRECT" } else { "INCORRECT" };
 
@@ -424,15 +424,28 @@ impl RoundStateService {
                             snap.leading_color, snap.leading_prob * 100.0, display, digit, brier
                         );
 
-                        let _ = db.reconcile_and_settle_prediction(
-                            &event.round_id,
-                            digit,
-                            &primary,
-                            outcome_str,
-                            brier,
-                            log_loss,
-                            &diagnosis,
-                        );
+                        if used_sparse_match {
+                            let _ = db.reconcile_and_settle_prediction_by_id(
+                                &snap.id,
+                                &event.round_id,
+                                digit,
+                                &primary,
+                                outcome_str,
+                                brier,
+                                log_loss,
+                                &diagnosis,
+                            );
+                        } else {
+                            let _ = db.reconcile_and_settle_prediction(
+                                &event.round_id,
+                                digit,
+                                &primary,
+                                outcome_str,
+                                brier,
+                                log_loss,
+                                &diagnosis,
+                            );
+                        }
 
                         let memory_type = if is_correct { "SUCCESS_ANALYSIS" } else { "FAILURE_DIAGNOSIS" };
                         let headline = format!("Round {} Evaluated: {} (Digit {}, {})", event.round_id, outcome_str, digit, display);
@@ -481,16 +494,54 @@ impl RoundStateService {
                         result_ts: now,
                     });
 
-                    state.game_phase = "ROUND_SETTLED".to_string();
-                    state.countdown_semantics = "NEXT_ROUND_INIT_SECS".to_string();
-                    state.visible_countdown_seconds = None;
-                    state.forecast_decision_window_secs = None;
-                    state.deadline_monotonic_ms = None;
-
                     // Advance target round
                     if let Ok(num) = event.round_id.parse::<i64>() {
                         state.current_round_id = format!("{}", num + 1);
                         state.next_target_round_id = format!("{}", num + 2);
+                    }
+
+                    // For push-on-settlement feeds (like JILI Color Prediction), once >= 2 consecutive live round
+                    // intervals have been measured, run countdown from the empirical observed cycle interval
+                    // and freeze the next target forecast automatically. Zero hardcoded fallback values.
+                    let empirical_cycle = if is_live_bridge && is_domain_verified {
+                        db.get_measured_round_duration_secs()
+                            .map(|d| (d.round() as i32).clamp(5, 120))
+                    } else {
+                        None
+                    };
+
+                    if let Some(cycle_secs) = empirical_cycle {
+                        state.game_phase = "BETTING_OPEN".to_string();
+                        state.countdown_semantics = "EMPIRICAL_CYCLE_SECS".to_string();
+                        state.visible_countdown_seconds = Some(cycle_secs);
+                        state.forecast_decision_window_secs = Some((cycle_secs - 4).max(0));
+                        state.deadline_monotonic_ms = Some(now + (cycle_secs as i64 * 1000));
+
+                        let pending_next = db.get_pending_prediction_for_round(&state.current_round_id).unwrap_or(None);
+                        if pending_next.is_none() {
+                            let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
+                                db,
+                                Some(&state.current_round_id),
+                                state.visible_countdown_seconds,
+                                &state.game_phase,
+                            );
+                            if let Ok(Some(snap)) = db.get_pending_prediction_for_round(&state.current_round_id) {
+                                let _ = broadcast_tx.send(WsMessage {
+                                    event_type: "PREDICTION_FROZEN".to_string(),
+                                    payload: serde_json::json!({
+                                        "snapshot": snap,
+                                        "forecast": forecast
+                                    }),
+                                    timestamp: now,
+                                });
+                            }
+                        }
+                    } else {
+                        state.game_phase = "ROUND_SETTLED".to_string();
+                        state.countdown_semantics = "NEXT_ROUND_INIT_SECS".to_string();
+                        state.visible_countdown_seconds = None;
+                        state.forecast_decision_window_secs = None;
+                        state.deadline_monotonic_ms = None;
                     }
 
                     // Broadcast ROUND_REVEAL
@@ -498,15 +549,21 @@ impl RoundStateService {
                         event_type: "ROUND_REVEAL".to_string(),
                         payload: serde_json::json!({
                             "round": round,
-                            "phase": "ROUND_SETTLED"
+                            "phase": state.game_phase
                         }),
                         timestamp: now,
                     });
                 }
             }
-            "BRIDGE_ATTACHED" | "BRIDGE_PROBE" => {
+            "BRIDGE_ATTACHED" | "BRIDGE_PROBE" | "BRIDGE_HEARTBEAT" => {
                 if is_live_bridge && is_domain_verified {
-                    if state.source_connection_status != "OBSERVED_LIVE" {
+                    if event.event_name == "BRIDGE_HEARTBEAT" {
+                        if state.source_connection_status != "OBSERVED_LIVE" {
+                            state.source_connection_status = "OBSERVED_LIVE".to_string();
+                        }
+                        state.data_freshness = "FRESH".to_string();
+                        state.synchronization_health = "SYNCHRONIZED".to_string();
+                    } else if state.source_connection_status != "OBSERVED_LIVE" {
                         state.source_connection_status = "SYNCING".to_string();
                         state.synchronization_health = "BRIDGE_ATTACHED".to_string();
                     }

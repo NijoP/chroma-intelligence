@@ -6,11 +6,14 @@
     location.hostname === "1x-bet-indian.com";
   const isIframe = window !== window.top;
 
-  // Ignore non-1xBet top pages and noisy ad/analytics iframes
+  // Ignore non-1xBet top pages, non-Color-Prediction paths (e.g. /en/office/), and noisy ad/KYC/analytics iframes
   if (!isTopAuthorized && !isIframe) return;
+  if (isTopAuthorized && !isIframe && !/(color-prediction|\/slots\/game\/101345)/i.test(location.pathname)) {
+    return;
+  }
   if (
     isIframe &&
-    /(doubleclick\.net|yandex\.|google|facebook|suphelper\.top|cloudflareinsights)/i.test(
+    /(doubleclick\.net|yandex\.|google|facebook|suphelper\.top|cloudflareinsights|sumsub\.com|hcaptcha|recaptcha|turnstile|intercom|zendesk|livechat)/i.test(
       location.hostname
     )
   ) {
@@ -368,8 +371,19 @@
       if (/(\.bin$|VIPGet)/i.test(cleanEndpoint)) return;
 
       const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-      // Ignore <= 4 byte heartbeat pings completely
-      if (bytes.length <= 4) return;
+      if (bytes.length <= 4) {
+        if (cleanEndpoint.includes("/colorpred/")) {
+          const now = Date.now();
+          if (!window.__chromaLastHeartbeatAt || now - window.__chromaLastHeartbeatAt >= 12000) {
+            window.__chromaLastHeartbeatAt = now;
+            postToRelay("BRIDGE_HEARTBEAT", {
+              round_id: "HEARTBEAT",
+              raw_data: { transport, endpoint: cleanEndpoint, byte_len: bytes.length },
+            });
+          }
+        }
+        return;
+      }
 
       const decoder = new TextDecoder("utf-8", { fatal: false });
       const decoded = decoder.decode(bytes);

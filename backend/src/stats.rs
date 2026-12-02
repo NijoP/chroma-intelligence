@@ -19,10 +19,14 @@ pub fn compute_stats(rounds: &[Round]) -> StatsSummary {
         let prev_id: Result<i64, _> = rounds[i - 1].round_id.parse();
         let curr_id: Result<i64, _> = rounds[i].round_id.parse();
         if let (Ok(p), Ok(c)) = (prev_id, curr_id) {
-            if c != p + 1 {
-                if c <= p {
-                    order_passed = false;
-                } else if c > p + 1 {
+            if c <= p {
+                order_passed = false;
+            } else if c > p + 1 {
+                // Only enumerate exact +1 missing round IDs for contiguous sequential IDs (< 1e12).
+                // External composite IDs (e.g. JILI 15-digit IDs like 376121555204468 -> 471 -> 474)
+                // intentionally advance by variable offsets; never iterate across sparse gaps.
+                let gap = c - p;
+                if p < 1_000_000_000_000 && gap <= 50 {
                     for m in (p + 1)..c {
                         missing_rounds.push(format!("{}", m));
                     }

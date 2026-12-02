@@ -53,10 +53,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const tabUrl = sender && sender.tab && sender.tab.url ? sender.tab.url : "";
   const tabOrigin = getOriginSafe(tabUrl);
 
-  // Strict enforcement: only forward frames belonging to an authorized 1xBet browser tab.
+  // Strict enforcement: only forward frames belonging to an authorized 1xBet Color Prediction tab.
   if (!AUTHORIZED_TOP_ORIGINS.has(tabOrigin)) {
     bridgeState.eventsRejected += 1;
     bridgeState.lastError = `Ignored non-authorized tab origin: ${tabOrigin || "unknown"}`;
+    return false;
+  }
+  if (!/(color-prediction|\/slots\/game\/101345)/i.test(tabUrl)) {
+    bridgeState.eventsRejected += 1;
+    bridgeState.lastError = `Ignored non-game 1xBet tab path: ${redactSensitiveParams(tabUrl).slice(0, 80)}`;
     return false;
   }
 

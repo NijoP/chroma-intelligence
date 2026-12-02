@@ -875,6 +875,51 @@ impl Database {
         Ok(list)
     }
 
+    pub fn get_latest_pending_prediction(&self) -> Result<Option<PredictionSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
+                    model_version, digit_probabilities_json, color_indicators_json,
+                    baseline_probabilities_json, leading_color, leading_prob, status,
+                    actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
+                    error_diagnosis, evaluation_ts, created_at
+             FROM prediction_snapshots
+             WHERE status = 'PENDING'
+             ORDER BY creation_ts DESC
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([], |row| {
+            Ok(PredictionSnapshot {
+                id: row.get(0)?,
+                target_round_id: row.get(1)?,
+                creation_ts: row.get(2)?,
+                data_snapshot_id: row.get(3)?,
+                max_observed_round_id: row.get(4)?,
+                model_version: row.get(5)?,
+                digit_probabilities_json: row.get(6)?,
+                color_indicators_json: row.get(7)?,
+                baseline_probabilities_json: row.get(8)?,
+                leading_color: row.get(9)?,
+                leading_prob: row.get(10)?,
+                status: row.get(11)?,
+                actual_digit: row.get(12)?,
+                actual_color: row.get(13)?,
+                evaluated_outcome: row.get(14)?,
+                brier_loss: row.get(15)?,
+                log_loss: row.get(16)?,
+                error_diagnosis: row.get(17)?,
+                evaluation_ts: row.get(18)?,
+                created_at: row.get(19)?,
+            })
+        })?;
+
+        if let Some(r) = rows.next() {
+            Ok(Some(r?))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn reconcile_and_settle_prediction(
         &self,
         round_id: &str,
@@ -899,6 +944,36 @@ impl Database {
                  evaluation_ts = ?7
              WHERE target_round_id = ?8 AND status = 'PENDING'",
             params![digit, color, outcome, brier, ll, diagnosis, now, round_id],
+        )?;
+        Ok(updated > 0)
+    }
+
+    pub fn reconcile_and_settle_prediction_by_id(
+        &self,
+        snapshot_id: &str,
+        actual_round_id: &str,
+        digit: i32,
+        color: &str,
+        outcome: &str,
+        brier: f64,
+        ll: f64,
+        diagnosis: &str,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let updated = conn.execute(
+            "UPDATE prediction_snapshots
+             SET status = 'SETTLED',
+                 target_round_id = ?1,
+                 actual_digit = ?2,
+                 actual_color = ?3,
+                 evaluated_outcome = ?4,
+                 brier_loss = ?5,
+                 log_loss = ?6,
+                 error_diagnosis = ?7,
+                 evaluation_ts = ?8
+             WHERE id = ?9 AND status = 'PENDING'",
+            params![actual_round_id, digit, color, outcome, brier, ll, diagnosis, now, snapshot_id],
         )?;
         Ok(updated > 0)
     }
@@ -1097,7 +1172,7 @@ impl Database {
         let mut deltas = Vec::new();
         for w in timestamps.windows(2) {
             let diff_ms = w[0] - w[1];
-            if diff_ms > 0 && diff_ms <= 120_000 {
+            if diff_ms >= 3_000 && diff_ms <= 120_000 {
                 deltas.push(diff_ms as f64 / 1000.0);
             }
         }
