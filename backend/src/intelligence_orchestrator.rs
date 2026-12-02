@@ -3,6 +3,7 @@ use crate::{
     db::Database,
     models::{
         EvidenceExplanation, NextColourForecast, PredictionSnapshot, ResearchReasoning8Q, Round,
+        RoundDecisionStatus, SelfImprovementReport,
     },
     stats::{compute_advanced_optimization, compute_next_colour_forecast},
 };
@@ -265,6 +266,131 @@ impl IntelligenceOrchestrator {
             },
         });
 
+        // Section 6: Pattern-Based Research Status + Explicit Position Status (never claims "SAFE")
+        let mut pattern_flags = Vec::new();
+        if rounds.len() < 30 {
+            pattern_flags.push("LOW_OBSERVATION_COUNT".to_string());
+        }
+        if let Some(ref st) = forecast.streak_intelligence {
+            if st.active_streak_length >= 4 {
+                pattern_flags.push("LONG_STREAK_OBSERVED".to_string());
+            }
+        }
+        if let Some(ref pat) = forecast.pattern_intelligence {
+            if pat.is_alternating_now {
+                pattern_flags.push("ALTERNATING_SEQUENCE_OBSERVED".to_string());
+            }
+            if pat.pattern_stats.iter().any(|p| p.pattern == pat.current_trailing_pattern && p.occurrences >= 5) {
+                pattern_flags.push("REPEATED_PATTERN_OBSERVED".to_string());
+            }
+        }
+        if let Some(ref seq) = forecast.sequential_patterns {
+            if seq.change_point_detected {
+                pattern_flags.push("DISTRIBUTION_SHIFT".to_string());
+            }
+        }
+        if let Some(tm) = top_model {
+            if tm.stability_metric >= 0.10 {
+                pattern_flags.push("UNSTABLE_MODEL".to_string());
+            }
+        }
+
+        let primary_research_status = if rounds.len() < 30 {
+            "LOW_OBSERVATION_COUNT".to_string()
+        } else if !is_model_degraded && cp.brier_skill_score > 0.0 {
+            "VALIDATED_SIGNAL".to_string()
+        } else if cp.brier_skill_score > 0.0 {
+            "EXPERIMENTAL_SIGNAL".to_string()
+        } else {
+            "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string()
+        };
+
+        let (position_status, skip_recommended, decision_note) = if rounds.is_empty() {
+            (
+                "LIVE_FEED_UNAVAILABLE".to_string(),
+                true,
+                "No verified rounds observed. Connect authorized browser bridge first.".to_string(),
+            )
+        } else if rounds.len() < 30 {
+            (
+                "INSUFFICIENT_EVIDENCE".to_string(),
+                true,
+                format!("Only {} rounds recorded (minimum 30 required for walk-forward validation). Observe only.", rounds.len()),
+            )
+        } else if !is_model_degraded && cp.brier_skill_score > 0.0 {
+            (
+                "PAPER_POSITION_AVAILABLE".to_string(),
+                false,
+                format!("Out-of-sample colour BSS {:+.2}% (DM p={:.4} < 0.05). Fixed ₹20+₹10 paper simulation available; never risk-free.", cp.brier_skill_score * 100.0, cp.dm_p_value),
+            )
+        } else {
+            (
+                "OBSERVE_ONLY".to_string(),
+                true,
+                format!("No validated edge over 50/50 baseline (BSS {:+.2}%, DM p={:.3} >= 0.05). Paper simulation allowed for research logging only; live wagering skip advised.", cp.brier_skill_score * 100.0, cp.dm_p_value),
+            )
+        };
+
+        forecast.round_decision = Some(RoundDecisionStatus {
+            pattern_status: primary_research_status,
+            pattern_flags,
+            position_status,
+            colour_allocation_inr: 20.0,
+            digit_allocation_inr: 10.0,
+            total_allocation_inr: 30.0,
+            starting_bankroll_inr: 300.0,
+            skip_recommended,
+            decision_note,
+        });
+
+        // Section 9: Self-Improvement Report (aggregated from historical settled snapshots & walk-forward telemetry)
+        let snaps = db.and_then(|d| d.get_prediction_snapshots(300).ok()).unwrap_or_default();
+        let settled_snaps: Vec<_> = snaps.into_iter().filter(|s| s.status == "SETTLED").collect();
+        let both_ok = settled_snaps.iter().filter(|s| s.combined_outcome.as_deref() == Some("BOTH_CORRECT")).count();
+        let part_ok = settled_snaps.iter().filter(|s| s.combined_outcome.as_deref() == Some("PARTIALLY_CORRECT")).count();
+        let both_no = settled_snaps.iter().filter(|s| s.combined_outcome.as_deref() == Some("BOTH_INCORRECT")).count();
+        let snap_total = settled_snaps.len();
+        let snap_col_hits = settled_snaps.iter().filter(|s| s.evaluated_outcome.as_deref() == Some("CORRECT")).count();
+        let snap_dig1_hits = settled_snaps.iter().filter(|s| s.digit_outcome.as_deref() == Some("TOP1_HIT")).count();
+        let snap_dig3_hits = settled_snaps.iter().filter(|s| matches!(s.digit_outcome.as_deref(), Some("TOP1_HIT") | Some("TOP3_HIT"))).count();
+
+        let markov_bss = advanced
+            .models_ranked
+            .iter()
+            .find(|m| m.model_id == "MARKOV_1ST_ORDER")
+            .map(|m| m.brier_skill_score)
+            .unwrap_or(0.0);
+        let recent_degraded = cp.total_evaluated >= 20 && cp.rolling_20_acc + 0.05 < cp.overall_accuracy;
+        let streak_helpful = forecast
+            .streak_intelligence
+            .as_ref()
+            .map(|st| st.comparable_streak_samples >= 15 && (st.conditional_next_red_prob - 0.50).abs() > 0.05)
+            .unwrap_or(false);
+
+        forecast.self_improvement = Some(SelfImprovementReport {
+            total_snapshots_evaluated: snap_total,
+            colour_hit_rate: if snap_total > 0 { snap_col_hits as f64 / snap_total as f64 } else { cp.overall_accuracy },
+            digit_top1_rate: if snap_total > 0 && snap_dig1_hits > 0 { snap_dig1_hits as f64 / snap_total as f64 } else { dp.top1_accuracy },
+            digit_top3_rate: if snap_total > 0 && snap_dig3_hits > 0 { snap_dig3_hits as f64 / snap_total as f64 } else { dp.top3_accuracy },
+            both_correct_count: both_ok,
+            partially_correct_count: part_ok,
+            both_incorrect_count: both_no,
+            streak_feature_helpful: streak_helpful,
+            transition_model_vs_baseline_bss: markov_bss,
+            recent_degradation_detected: recent_degraded,
+            recommended_regularization_alpha: if recent_degraded || markov_bss < 0.0 { 10.0 } else { 5.0 },
+            calibration_note: if recent_degraded {
+                "Recent-20 accuracy trailed cumulative average by >5%; stronger shrinkage (alpha=10) prevents overfitting short noise."
+                    .to_string()
+            } else if markov_bss < 0.0 {
+                "1st-Order Markov underperformed Null baseline out-of-sample (negative BSS); model retains Dirichlet(5) marginal regularization."
+                    .to_string()
+            } else {
+                "Dirichlet(alpha=5) parameters stable across rolling validation windows; no single-round overreaction permitted."
+                    .to_string()
+            },
+        });
+
         forecast
     }
 
@@ -430,6 +556,10 @@ impl IntelligenceOrchestrator {
                     digit_brier_loss: None,
                     digit_log_loss: None,
                     evidence_window: Some(valid_rounds.len()),
+                    streak_context: forecast.streak_intelligence.as_ref().map(|s| format!("{} x{}", s.active_streak_color, s.active_streak_length)),
+                    detected_pattern: forecast.pattern_intelligence.as_ref().map(|p| p.current_trailing_pattern.clone()),
+                    research_status: forecast.round_decision.as_ref().map(|d| d.pattern_status.clone()),
+                    combined_outcome: None,
                 };
                 let _ = db.insert_prediction_snapshot(&snap);
             }

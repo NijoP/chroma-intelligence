@@ -1,11 +1,12 @@
 use crate::models::{
-    AccuracyTargetFeasibilityReport, AdvancedOptimizationPayload, CalibrationBucket, ChiSquareStats,
-    ColorIndicatorProb, CompatibleDigitCandidate, ConfusionMatrix, DigitProb,
+    AccuracyTargetFeasibilityReport, AdvancedOptimizationPayload, AlternatingPatternIntelligence,
+    CalibrationBucket, ChiSquareStats, ColorIndicatorProb, ColorPatternStat,
+    CompatibleDigitCandidate, ConfusionMatrix, DigitProb, DigitRoleLeaders,
     DigitTransitionHighlight, DriftDiagnostic, FrequencyItem, IndependentColourMetrics,
     IndependentDigitMetrics, ModelAuditResult, ModelEvaluation, ModelForecastComparison,
     ModelPrediction, NextColourForecast, NextRoundExplanation, PaperPredictionScore,
-    ResearchReasoning8Q, RollingWindowStats, Round, RunsTestStats, SequentialPatternSummary,
-    StatsSummary, StreakInfo, TransitionMatrix, WalkForwardFold,
+    RollingWindowStats, Round, RunsTestStats, SequentialPatternSummary, StatsSummary,
+    StreakBucketStats, StreakInfo, StreakIntelligence, TransitionMatrix, WalkForwardFold,
 };
 
 pub fn compute_stats(rounds: &[Round]) -> StatsSummary {
@@ -1178,6 +1179,9 @@ pub fn compute_independent_digit_metrics(rounds: &[Round]) -> IndependentDigitMe
             top1_accuracy: 0.10,
             top2_accuracy: 0.20,
             top3_accuracy: 0.30,
+            rolling_20_acc: 0.10,
+            rolling_50_acc: 0.10,
+            rolling_100_acc: 0.10,
             conditional_evaluated: 0,
             conditional_top1_hits: 0,
             conditional_top1_accuracy: 0.20,
@@ -1190,6 +1194,7 @@ pub fn compute_independent_digit_metrics(rounds: &[Round]) -> IndependentDigitMe
         };
     }
 
+    let mut top1_vec = Vec::with_capacity(n - warmup);
     let mut top1 = 0usize;
     let mut top2 = 0usize;
     let mut top3 = 0usize;
@@ -1215,7 +1220,9 @@ pub fn compute_independent_digit_metrics(rounds: &[Round]) -> IndependentDigitMe
         let mut ranked_all: Vec<usize> = (0..10).collect();
         ranked_all.sort_by(|&a, &b| p_d[b].partial_cmp(&p_d[a]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.cmp(&b)));
 
-        if ranked_all[0] == true_d { top1 += 1; }
+        let is_top1 = ranked_all[0] == true_d;
+        top1_vec.push(is_top1);
+        if is_top1 { top1 += 1; }
         if ranked_all[..2].contains(&true_d) { top2 += 1; }
         if ranked_all[..3].contains(&true_d) { top3 += 1; }
 
@@ -1235,6 +1242,12 @@ pub fn compute_independent_digit_metrics(rounds: &[Round]) -> IndependentDigitMe
         cal_sum += (p_d[ranked_all[0]] - if ranked_all[0] == true_d { 1.0 } else { 0.0 }).abs();
     }
 
+    let roll_d = |k: usize| -> f64 {
+        let s = top1_vec.len().saturating_sub(k);
+        let sub = &top1_vec[s..];
+        if sub.is_empty() { 0.10 } else { sub.iter().filter(|&&h| h).count() as f64 / sub.len() as f64 }
+    };
+
     let m = n - warmup;
     IndependentDigitMetrics {
         total_evaluated: m,
@@ -1244,6 +1257,9 @@ pub fn compute_independent_digit_metrics(rounds: &[Round]) -> IndependentDigitMe
         top1_accuracy: top1 as f64 / m as f64,
         top2_accuracy: top2 as f64 / m as f64,
         top3_accuracy: top3 as f64 / m as f64,
+        rolling_20_acc: roll_d(20),
+        rolling_50_acc: roll_d(50),
+        rolling_100_acc: roll_d(100),
         conditional_evaluated: cond_eval,
         conditional_top1_hits: cond_hits,
         conditional_top1_accuracy: if cond_eval > 0 { cond_hits as f64 / cond_eval as f64 } else { 0.20 },
@@ -1450,6 +1466,331 @@ fn build_digit_candidates(
     }
 
     (compatible, all)
+}
+
+/// Section 4: Dedicated Streak Intelligence engine (observed run distribution vs geometric baseline & conditional continuation/reversion).
+pub fn compute_streak_intelligence(rounds: &[Round]) -> StreakIntelligence {
+    let seq: Vec<char> = rounds
+        .iter()
+        .filter_map(|r| match r.primary_color.as_str() {
+            "RED" => Some('R'),
+            "GREEN" => Some('G'),
+            _ => None,
+        })
+        .collect();
+    let n = seq.len();
+    if n == 0 {
+        return StreakIntelligence {
+            active_streak_color: "NONE".to_string(),
+            active_streak_length: 0,
+            current_red_streak: 0,
+            current_green_streak: 0,
+            max_red_streak: 0,
+            max_green_streak: 0,
+            mean_streak_length: 0.0,
+            median_streak_length: 0.0,
+            baseline_exact_length_prob: 0.5,
+            conditional_next_red_prob: 0.5,
+            conditional_next_green_prob: 0.5,
+            comparable_streak_samples: 0,
+            streak_distribution: vec![],
+            streak_verdict: "Awaiting live colour observations.".to_string(),
+        };
+    }
+
+    // Extract completed run lengths & active trailing run
+    let mut completed_runs: Vec<(char, usize)> = Vec::new();
+    let mut max_r = 0usize;
+    let mut max_g = 0usize;
+    let mut cur_c = seq[0];
+    let mut cur_len = 1usize;
+
+    // Prefix run lengths for causal conditioning: at index i (0..n-1), what is active run ending at i?
+    let mut active_len_at = vec![1usize; n];
+    for i in 1..n {
+        if seq[i] == cur_c {
+            cur_len += 1;
+        } else {
+            completed_runs.push((cur_c, cur_len));
+            if cur_c == 'R' { max_r = max_r.max(cur_len); } else { max_g = max_g.max(cur_len); }
+            cur_c = seq[i];
+            cur_len = 1;
+        }
+        active_len_at[i] = cur_len;
+    }
+    if cur_c == 'R' { max_r = max_r.max(cur_len); } else { max_g = max_g.max(cur_len); }
+
+    let mut all_lens: Vec<usize> = completed_runs.iter().map(|&(_, l)| l).collect();
+    all_lens.push(cur_len);
+    let mean_len = all_lens.iter().sum::<usize>() as f64 / all_lens.len() as f64;
+    let mut sorted_lens = all_lens.clone();
+    sorted_lens.sort_unstable();
+    let mid = sorted_lens.len() / 2;
+    let median_len = if sorted_lens.len() % 2 == 1 {
+        sorted_lens[mid] as f64
+    } else {
+        (sorted_lens[mid - 1] + sorted_lens[mid]) as f64 / 2.0
+    };
+
+    // Build run-length distribution (1..=6+) and conditional P(next | exact run len)
+    let total_runs = all_lens.len().max(1);
+    let mut dist = Vec::new();
+    for len_bucket in 1..=6usize {
+        let obs_cnt = all_lens
+            .iter()
+            .filter(|&&l| if len_bucket == 6 { l >= 6 } else { l == len_bucket })
+            .count();
+        let mut next_r = 0usize;
+        let mut next_g = 0usize;
+        let mut same_cont = 0usize;
+        for i in 0..(n - 1) {
+            let l_i = active_len_at[i];
+            let match_b = if len_bucket == 6 { l_i >= 6 } else { l_i == len_bucket };
+            if match_b {
+                if seq[i + 1] == 'R' { next_r += 1; } else { next_g += 1; }
+                if seq[i + 1] == seq[i] { same_cont += 1; }
+            }
+        }
+        let tot_after = next_r + next_g;
+        let cont_p = (same_cont as f64 + 5.0) / (tot_after as f64 + 10.0);
+        let expected_geom = if len_bucket == 6 {
+            0.5f64.powi(5)
+        } else {
+            0.5f64.powi(len_bucket as i32)
+        };
+        dist.push(StreakBucketStats {
+            length: len_bucket,
+            observed_count: obs_cnt,
+            observed_freq: obs_cnt as f64 / total_runs as f64,
+            expected_freq_baseline: expected_geom,
+            next_red_count: next_r,
+            next_green_count: next_g,
+            empirical_continue_prob: cont_p,
+            empirical_reverse_prob: 1.0 - cont_p,
+        });
+    }
+
+    // Condition specifically on the CURRENT active streak colour & length
+    let mut comp_red = 0usize;
+    let mut comp_green = 0usize;
+    for i in 0..(n - 1) {
+        if seq[i] == cur_c && active_len_at[i] == cur_len {
+            if seq[i + 1] == 'R' { comp_red += 1; } else { comp_green += 1; }
+        }
+    }
+    let comp_tot = comp_red + comp_green;
+    let cond_red = (comp_red as f64 + 5.0) / (comp_tot as f64 + 10.0);
+    let cond_green = 1.0 - cond_red;
+    let active_color_str = if cur_c == 'R' { "RED" } else { "GREEN" };
+    let baseline_exact_p = 0.5f64.powi(cur_len as i32);
+
+    let streak_verdict = if cur_len >= 4 {
+        format!(
+            "Long {} streak ({} in a row; geometric chance {:.2}%). Historically preceded {} comparables ({}→RED, {}→GREEN) — shrunk conditional: {:.1}% RED / {:.1}% GREEN.",
+            active_color_str, cur_len, baseline_exact_p * 100.0, comp_tot, comp_red, comp_green, cond_red * 100.0, cond_green * 100.0
+        )
+    } else if comp_tot >= 15 {
+        format!(
+            "Active streak {} x{} (mean run {:.2}, median {:.1}). Across {} historical peers: {:.1}% RED vs {:.1}% GREEN (baseline 50%).",
+            active_color_str, cur_len, mean_len, median_len, comp_tot, cond_red * 100.0, cond_green * 100.0
+        )
+    } else {
+        format!(
+            "Active streak {} x{} (sparse historical peer count = {}). Both continuation and reversal remain governed near 50/50.",
+            active_color_str, cur_len, comp_tot
+        )
+    };
+
+    StreakIntelligence {
+        active_streak_color: active_color_str.to_string(),
+        active_streak_length: cur_len,
+        current_red_streak: if cur_c == 'R' { cur_len } else { 0 },
+        current_green_streak: if cur_c == 'G' { cur_len } else { 0 },
+        max_red_streak: max_r,
+        max_green_streak: max_g,
+        mean_streak_length: mean_len,
+        median_streak_length: median_len,
+        baseline_exact_length_prob: baseline_exact_p,
+        conditional_next_red_prob: cond_red,
+        conditional_next_green_prob: cond_green,
+        comparable_streak_samples: comp_tot,
+        streak_distribution: dist,
+        streak_verdict,
+    }
+}
+
+/// Section 5: Alternating & N-Gram Sequence Pattern Intelligence with causal out-of-sample checks.
+pub fn compute_alternating_pattern_intelligence(rounds: &[Round]) -> AlternatingPatternIntelligence {
+    let seq: Vec<char> = rounds
+        .iter()
+        .filter_map(|r| match r.primary_color.as_str() {
+            "RED" => Some('R'),
+            "GREEN" => Some('G'),
+            _ => None,
+        })
+        .collect();
+    let n = seq.len();
+    let full_names = |k: usize| -> Vec<String> {
+        seq[n.saturating_sub(k)..]
+            .iter()
+            .map(|&c| if c == 'R' { "RED".to_string() } else { "GREEN".to_string() })
+            .collect()
+    };
+
+    let trailing_len = n.min(4);
+    let current_trailing: String = seq[n.saturating_sub(trailing_len)..].iter().collect();
+
+    // Measure current alternating chain length (R-G-R-G...)
+    let mut alt_len = if n > 0 { 1 } else { 0 };
+    if n >= 2 {
+        for i in (1..n).rev() {
+            if seq[i] != seq[i - 1] {
+                alt_len += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let is_alt_now = alt_len >= 3;
+
+    let mut targets = vec![
+        "RR".to_string(),
+        "GG".to_string(),
+        "RGR".to_string(),
+        "GRG".to_string(),
+        "RRG".to_string(),
+        "GGR".to_string(),
+        "RRRG".to_string(),
+        "GGGR".to_string(),
+    ];
+    if current_trailing.len() >= 3 && !targets.contains(&current_trailing) {
+        targets.push(current_trailing.clone());
+    }
+
+    let mut pattern_stats = Vec::new();
+    for pat in targets {
+        let plen = pat.len();
+        let pat_chars: Vec<char> = pat.chars().collect();
+        let mut next_r = 0usize;
+        let mut next_g = 0usize;
+        let mut oos_samples = 0usize;
+        let mut oos_hits = 0usize;
+
+        if n > plen {
+            for i in 0..(n - plen) {
+                if seq[i..(i + plen)] == pat_chars[..] {
+                    // Causal OOS prediction BEFORE counting round i+plen
+                    if next_r + next_g >= 5 {
+                        let pred_r = next_r >= next_g;
+                        let actual_r = seq[i + plen] == 'R';
+                        oos_samples += 1;
+                        if pred_r == actual_r {
+                            oos_hits += 1;
+                        }
+                    }
+                    if seq[i + plen] == 'R' {
+                        next_r += 1;
+                    } else {
+                        next_g += 1;
+                    }
+                }
+            }
+        }
+
+        let occ = next_r + next_g;
+        let sm_r = (next_r as f64 + 5.0) / (occ as f64 + 10.0);
+        let sm_g = 1.0 - sm_r;
+        let (cl_r, cu_r) = wilson_interval(next_r, occ);
+        let oos_acc = if oos_samples > 0 { oos_hits as f64 / oos_samples as f64 } else { 0.50 };
+        let has_edge = oos_samples >= 10 && oos_acc > 0.55;
+
+        pattern_stats.push(ColorPatternStat {
+            pattern: pat,
+            occurrences: occ,
+            baseline_prob: 0.5f64.powi(plen as i32),
+            next_red_count: next_r,
+            next_green_count: next_g,
+            smoothed_next_red_prob: sm_r,
+            smoothed_next_green_prob: sm_g,
+            ci_lower_red: cl_r,
+            ci_upper_red: cu_r,
+            oos_samples,
+            oos_accuracy: oos_acc,
+            has_oos_edge: has_edge,
+        });
+    }
+
+    let alt_verdict = if is_alt_now {
+        format!(
+            "Alternating sequence active (length {}, trailing pattern {}). Named n-grams evaluated strictly out-of-sample with Laplace(+5) smoothing.",
+            alt_len, current_trailing
+        )
+    } else if !current_trailing.is_empty() {
+        format!(
+            "Trailing sequence pattern: {} (alternation run: {}). Check individual OOS n-gram columns before weighting.",
+            current_trailing, alt_len
+        )
+    } else {
+        "Awaiting sequence history.".to_string()
+    };
+
+    AlternatingPatternIntelligence {
+        last_20_colors: full_names(20),
+        last_50_colors: full_names(50),
+        last_100_colors: full_names(100),
+        current_trailing_pattern: current_trailing,
+        is_alternating_now: is_alt_now,
+        alternating_run_length: alt_len,
+        pattern_stats,
+        alternating_verdict: alt_verdict,
+    }
+}
+
+/// Section 3: Explicit distinction between historical/recent volume, Bayesian prior, transition leader, and final compatible digit.
+fn build_digit_role_leaders(
+    rounds: &[Round],
+    p_digits: &[f64; 10],
+    leading_digit: i32,
+) -> DigitRoleLeaders {
+    let valid: Vec<usize> = rounds
+        .iter()
+        .filter_map(|r| r.digit.filter(|d| (0..=9).contains(d)).map(|d| d as usize))
+        .collect();
+    let n = valid.len();
+    let mut h_counts = [0usize; 10];
+    for &d in &valid { h_counts[d] += 1; }
+    let mut r_counts = [0usize; 10];
+    for &d in &valid[n.saturating_sub(20)..] { r_counts[d] += 1; }
+
+    let argmax_usize = |arr: &[usize; 10]| -> i32 {
+        (0..10).max_by(|&a, &b| arr[a].cmp(&arr[b]).then_with(|| b.cmp(&a))).unwrap_or(0) as i32
+    };
+    let hist_leader = if n > 0 { argmax_usize(&h_counts) } else { 0 };
+    let rec_leader = if n > 0 { argmax_usize(&r_counts) } else { 0 };
+    let bayes_leader = (0..10)
+        .max_by(|&a, &b| p_digits[a].partial_cmp(&p_digits[b]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.cmp(&a)))
+        .unwrap_or(0) as i32;
+
+    let mut t_counts = [0usize; 10];
+    let mut t_tot = 0usize;
+    if let Some(&prev_d) = valid.last() {
+        for i in 1..n {
+            if valid[i - 1] == prev_d {
+                t_counts[valid[i]] += 1;
+                t_tot += 1;
+            }
+        }
+    }
+    let trans_leader = if t_tot > 0 { argmax_usize(&t_counts) } else { bayes_leader };
+
+    DigitRoleLeaders {
+        historical_volume_leader: hist_leader,
+        recent_volume_leader: rec_leader,
+        bayesian_prob_leader: bayes_leader,
+        sequential_transition_leader: trans_leader,
+        sequential_transition_support: t_tot,
+        selected_digit_candidate: leading_digit,
+    }
 }
 
 pub fn compute_next_colour_forecast(
@@ -1770,6 +2111,9 @@ pub fn compute_next_colour_forecast(
     let colour_performance = compute_independent_colour_metrics(rounds);
     let digit_performance = compute_independent_digit_metrics(rounds);
     let sequential_patterns = build_sequential_pattern_summary(rounds);
+    let streak_intelligence = compute_streak_intelligence(rounds);
+    let pattern_intelligence = compute_alternating_pattern_intelligence(rounds);
+    let digit_leaders = build_digit_role_leaders(rounds, &p_digits, leading_digit);
 
     let snap_raw = format!("{}:{}:{:.4}:{:.4}:{}:{}", upcoming_round_id, now, prob_red, prob_green, leading_estimate, leading_digit);
     let immutable_snapshot_token = format!("snap_sha256_{}", &hex::encode(Sha256::digest(snap_raw.as_bytes()))[0..16]);
@@ -1797,6 +2141,11 @@ pub fn compute_next_colour_forecast(
         digit_performance,
         sequential_patterns: Some(sequential_patterns),
         reasoning_8q: None,
+        streak_intelligence: Some(streak_intelligence),
+        pattern_intelligence: Some(pattern_intelligence),
+        digit_leaders: Some(digit_leaders),
+        round_decision: None,
+        self_improvement: None,
         research_intelligence_state: research_state,
         status_badge_color: badge_color,
         status_explanation,

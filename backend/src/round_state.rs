@@ -966,6 +966,10 @@ mod tests {
             digit_brier_loss: None,
             digit_log_loss: None,
             evidence_window: None,
+            streak_context: None,
+            detected_pattern: None,
+            research_status: None,
+            combined_outcome: None,
         };
         db.insert_prediction_snapshot(&snap).unwrap();
         let loaded = db.get_pending_prediction_for_round("2026112900600").unwrap().unwrap();
@@ -1004,6 +1008,10 @@ mod tests {
             digit_brier_loss: Some(0.88),
             digit_log_loss: Some(2.12),
             evidence_window: Some(10),
+            streak_context: Some("GREEN x1".to_string()),
+            detected_pattern: Some("RG".to_string()),
+            research_status: Some("NO_VALIDATED_PREDICTIVE_SIGNAL".to_string()),
+            combined_outcome: Some("BOTH_CORRECT".to_string()),
         };
         db.insert_prediction_snapshot(&snap).unwrap();
         // Pending check for the same round must return None

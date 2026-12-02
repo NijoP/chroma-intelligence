@@ -841,3 +841,121 @@ async fn adv_11_dual_colour_digit_forecast_settlement_and_position_splits() {
     assert_eq!(sp0["digit_outcome"], "WON");
     assert!(sp0["combined_pnl"].as_f64().unwrap() > 80.0);
 }
+
+#[tokio::test]
+async fn adv_12_streak_alternation_and_round_decision_lifecycle() {
+    let (addr, state) = spawn_test_server().await;
+    let now = chrono::Utc::now().timestamp_millis();
+
+    // Seed 34 live rounds skewed to GREEN ending in a 4-round GREEN streak (7, 9, 3, 7)
+    for i in 0..34 {
+        let round_id = format!("{}", 376136000000000_i64 + i * 3);
+        let digit = if i < 30 {
+            if i % 4 == 0 { 2 } else { 7 }
+        } else {
+            match i {
+                30 => 7,
+                31 => 9,
+                32 => 3,
+                _ => 7,
+            }
+        };
+        let mut r = make_round(&round_id, digit, "1xbet-live-bridge", "LIVE_WEB_OBSERVED");
+        r.observation_ts = now - (34 - i) * 20_000;
+        r.result_ts = Some(r.observation_ts);
+        r.created_at = r.observation_ts;
+        state.db.insert_round(&r, "Live streak seed", "BRIDGE").unwrap();
+    }
+
+    // Stream next live settlement (digit 9 -> extends GREEN streak to 5!)
+    let (s1, sync1) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": "376136000000120",
+            "digit": 9,
+            "raw_data": { "origin": "https://1x-bet-indian.com" },
+            "client_ts": now
+        })),
+    )
+    .await;
+    assert_eq!(s1, 200);
+    let target_round = sync1["round_state"]["current_round_id"].as_str().unwrap().to_string();
+
+    let (fc, f) = send_http(addr, "GET", "/api/forecast/next", None).await;
+    assert_eq!(fc, 200);
+
+    // Streak Intelligence & LONG_STREAK_OBSERVED flag
+    assert_eq!(f["streak_intelligence"]["active_streak_color"], "GREEN");
+    assert!(f["streak_intelligence"]["active_streak_length"].as_u64().unwrap() >= 5);
+    assert!(f["streak_intelligence"]["streak_distribution"].as_array().unwrap().len() == 6);
+    assert!(f["round_decision"]["pattern_flags"].as_array().unwrap().iter().any(|x| x == "LONG_STREAK_OBSERVED"));
+    let pos_st = f["round_decision"]["position_status"].as_str().unwrap();
+    assert!(!pos_st.contains("SAFE"), "Never label any position SAFE: {}", pos_st);
+    assert_eq!(f["round_decision"]["total_allocation_inr"], 30.0);
+    assert_eq!(f["round_decision"]["starting_bankroll_inr"], 300.0);
+
+    // Named N-gram patterns (RR, GG, RGR, GRG, RRG, GGR, RRRG, GGGR) present
+    let pats = f["pattern_intelligence"]["pattern_stats"].as_array().unwrap();
+    assert!(pats.iter().any(|p| p["pattern"] == "GG"));
+    assert!(pats.iter().any(|p| p["pattern"] == "GRG"));
+    assert!(pats.iter().any(|p| p["pattern"] == "GGGR"));
+
+    // Digit role distinction & rolling 20/50/100 digit metrics present
+    assert!(f["digit_leaders"]["selected_digit_candidate"].as_i64().is_some());
+    assert!(f["digit_performance"]["rolling_20_acc"].as_f64().is_some());
+
+    // Now test PARTIALLY_CORRECT: pending predicted_digit != actual digit 5 (which is still GREEN!)
+    let pending = state.db.get_latest_pending_prediction().unwrap().unwrap();
+    let mismatch_green_digit = if pending.predicted_digit == Some(5) { 3 } else { 5 };
+
+    let (s2, _) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": "376136000000125",
+            "digit": mismatch_green_digit,
+            "raw_data": { "origin": "https://1x-bet-indian.com" },
+            "client_ts": now + 20_000
+        })),
+    )
+    .await;
+    assert_eq!(s2, 200);
+
+    let settled = state
+        .db
+        .get_prediction_snapshots(10)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == pending.id)
+        .unwrap();
+    assert_eq!(settled.evaluated_outcome.as_deref(), Some("CORRECT"));
+    assert_ne!(settled.digit_outcome.as_deref(), Some("TOP1_HIT"));
+    assert_eq!(settled.combined_outcome.as_deref(), Some("PARTIALLY_CORRECT"));
+
+    // Log a ₹20 + ₹10 split on already-settled round and check ₹300 bankroll + separate PnL metrics
+    let (sp_c, sp_b) = send_http(
+        addr,
+        "POST",
+        "/api/position-splits",
+        Some(json!({
+            "round_id": target_round,
+            "selected_colour": "GREEN",
+            "selected_digit": mismatch_green_digit
+        })),
+    )
+    .await;
+    assert_eq!(sp_c, 201);
+    assert_eq!(sp_b["position_split"]["colour_stake"], 20.0);
+    assert_eq!(sp_b["position_split"]["digit_stake"], 10.0);
+
+    let (_, sp_list) = send_http(addr, "GET", "/api/position-splits", None).await;
+    assert_eq!(sp_list["starting_bankroll"], 300.0);
+    assert!(sp_list["colour_only_pnl"].as_f64().is_some());
+    assert!(sp_list["digit_only_pnl"].as_f64().is_some());
+    assert!(sp_list["total_return"].as_f64().is_some());
+}

@@ -269,6 +269,9 @@ export interface IndependentDigitMetrics {
   top1_accuracy: number;
   top2_accuracy: number;
   top3_accuracy: number;
+  rolling_20_acc?: number;
+  rolling_50_acc?: number;
+  rolling_100_acc?: number;
   conditional_evaluated: number;
   conditional_top1_hits: number;
   conditional_top1_accuracy: number;
@@ -278,6 +281,96 @@ export interface IndependentDigitMetrics {
   baseline_digit_log_loss: number;
   dm_p_value: number;
   calibration_error: number;
+}
+
+export interface StreakBucketStats {
+  length: number;
+  observed_count: number;
+  observed_freq: number;
+  expected_freq_baseline: number;
+  next_red_count: number;
+  next_green_count: number;
+  empirical_continue_prob: number;
+  empirical_reverse_prob: number;
+}
+
+export interface StreakIntelligence {
+  active_streak_color: string;
+  active_streak_length: number;
+  current_red_streak: number;
+  current_green_streak: number;
+  max_red_streak: number;
+  max_green_streak: number;
+  mean_streak_length: number;
+  median_streak_length: number;
+  baseline_exact_length_prob: number;
+  conditional_next_red_prob: number;
+  conditional_next_green_prob: number;
+  comparable_streak_samples: number;
+  streak_distribution: StreakBucketStats[];
+  streak_verdict: string;
+}
+
+export interface ColorPatternStat {
+  pattern: string;
+  occurrences: number;
+  baseline_prob: number;
+  next_red_count: number;
+  next_green_count: number;
+  smoothed_next_red_prob: number;
+  smoothed_next_green_prob: number;
+  ci_lower_red: number;
+  ci_upper_red: number;
+  oos_samples: number;
+  oos_accuracy: number;
+  has_oos_edge: boolean;
+}
+
+export interface AlternatingPatternIntelligence {
+  last_20_colors: string[];
+  last_50_colors: string[];
+  last_100_colors: string[];
+  current_trailing_pattern: string;
+  is_alternating_now: boolean;
+  alternating_run_length: number;
+  pattern_stats: ColorPatternStat[];
+  alternating_verdict: string;
+}
+
+export interface DigitRoleLeaders {
+  historical_volume_leader: number;
+  recent_volume_leader: number;
+  bayesian_prob_leader: number;
+  sequential_transition_leader: number;
+  sequential_transition_support: number;
+  selected_digit_candidate: number;
+}
+
+export interface RoundDecisionStatus {
+  pattern_status: string;
+  pattern_flags: string[];
+  position_status: string;
+  colour_allocation_inr: number;
+  digit_allocation_inr: number;
+  total_allocation_inr: number;
+  starting_bankroll_inr: number;
+  skip_recommended: boolean;
+  decision_note: string;
+}
+
+export interface SelfImprovementReport {
+  total_snapshots_evaluated: number;
+  colour_hit_rate: number;
+  digit_top1_rate: number;
+  digit_top3_rate: number;
+  both_correct_count: number;
+  partially_correct_count: number;
+  both_incorrect_count: number;
+  streak_feature_helpful: boolean;
+  transition_model_vs_baseline_bss: number;
+  recent_degradation_detected: boolean;
+  recommended_regularization_alpha: number;
+  calibration_note: string;
 }
 
 export interface SequentialPatternSummary {
@@ -355,6 +448,11 @@ export interface NextColourForecast {
   digit_performance?: IndependentDigitMetrics;
   sequential_patterns?: SequentialPatternSummary;
   reasoning_8q?: ResearchReasoning8Q;
+  streak_intelligence?: StreakIntelligence;
+  pattern_intelligence?: AlternatingPatternIntelligence;
+  digit_leaders?: DigitRoleLeaders;
+  round_decision?: RoundDecisionStatus;
+  self_improvement?: SelfImprovementReport;
   research_intelligence_state: string;
   status_badge_color: string;
   status_explanation: string;
@@ -545,6 +643,17 @@ export interface PredictionSnapshot {
   error_diagnosis: string | null;
   evaluation_ts: number | null;
   created_at: number;
+  predicted_digit?: number | null;
+  predicted_digit_prob?: number | null;
+  predicted_top3_digits_json?: string | null;
+  digit_outcome?: string | null;
+  digit_brier_loss?: number | null;
+  digit_log_loss?: number | null;
+  evidence_window?: number | null;
+  streak_context?: string | null;
+  detected_pattern?: string | null;
+  research_status?: string | null;
+  combined_outcome?: string | null;
 }
 
 export interface ResearchMemoryEntry {

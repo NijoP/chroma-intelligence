@@ -238,7 +238,22 @@ export async function compareObservers(req: CompareObserverRequest): Promise<Mul
   return res.json();
 }
 
-export async function fetchPositionSplits(): Promise<{ position_splits: PaperPositionSplit[]; max_drawdown: number }> {
+export interface PositionSplitSummaryResponse {
+  position_splits: PaperPositionSplit[];
+  max_drawdown: number;
+  starting_bankroll?: number;
+  current_bankroll?: number;
+  colour_only_pnl?: number;
+  digit_only_pnl?: number;
+  net_pnl?: number;
+  total_stake?: number;
+  total_return?: number;
+  wins_both?: number;
+  wins_colour_only?: number;
+  wins_digit_only?: number;
+}
+
+export async function fetchPositionSplits(): Promise<PositionSplitSummaryResponse> {
   const res = await fetch(`${BASE_URL}/position-splits`);
   if (!res.ok) throw new Error(`Failed to fetch position splits: ${res.statusText}`);
   return res.json();
@@ -250,6 +265,7 @@ export async function createPositionSplit(payload: {
   selected_digit: number;
   colour_stake?: number;
   digit_stake?: number;
+  starting_bankroll?: number;
   colour_prob_entry?: number;
   digit_prob_entry?: number;
   model_version?: string;

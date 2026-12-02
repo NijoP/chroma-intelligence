@@ -1,18 +1,27 @@
 import React, { useEffect, useState } from "react";
 import {
   BarChart3,
+  Brain,
   Calculator,
+  Flame,
   GitBranch,
   Hash,
   HelpCircle,
+  History,
   Target,
 } from "lucide-react";
 import {
   CompatibleDigitCandidate,
   NextColourForecast,
   PaperPositionSplit,
+  PredictionSnapshot,
 } from "../types";
-import { createPositionSplit, fetchPositionSplits } from "../api";
+import {
+  createPositionSplit,
+  fetchPositionSplits,
+  fetchPredictionSnapshots,
+  PositionSplitSummaryResponse,
+} from "../api";
 
 interface NextColourResearchPanelsProps {
   forecast: NextColourForecast;
@@ -26,30 +35,35 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
   isArchiveFallback,
 }) => {
   const [seqWindow, setSeqWindow] = useState<20 | 50 | 100>(20);
-  const [splits, setSplits] = useState<PaperPositionSplit[]>([]);
-  const [maxDrawdown, setMaxDrawdown] = useState<number>(0);
+  const [splitSummary, setSplitSummary] = useState<PositionSplitSummaryResponse | null>(null);
+  const [snapshots, setSnapshots] = useState<PredictionSnapshot[]>([]);
   const [selectedDigit, setSelectedDigit] = useState<number>(forecast.leading_digit ?? 1);
+  const [colourStake, setColourStake] = useState<number>(20);
+  const [digitStake, setDigitStake] = useState<number>(10);
+  const [startingBankroll, setStartingBankroll] = useState<number>(300);
   const [submittingSplit, setSubmittingSplit] = useState(false);
   const [splitFeedback, setSplitFeedback] = useState<string | null>(null);
 
-  const loadSplits = async () => {
+  const loadLedgerAndSplits = async () => {
     try {
-      const data = await fetchPositionSplits();
-      setSplits(data.position_splits || []);
-      setMaxDrawdown(data.max_drawdown || 0);
+      const [spData, snapData] = await Promise.all([
+        fetchPositionSplits().catch(() => null),
+        fetchPredictionSnapshots().catch(() => []),
+      ]);
+      if (spData) setSplitSummary(spData);
+      if (snapData) setSnapshots(snapData);
     } catch (_) {}
   };
 
   useEffect(() => {
-    loadSplits();
-    const id = setInterval(loadSplits, 5000);
+    loadLedgerAndSplits();
+    const id = setInterval(loadLedgerAndSplits, 5000);
     return () => clearInterval(id);
   }, []);
 
   const compatList: CompatibleDigitCandidate[] = forecast.compatible_digits || [];
   const allDigits: CompatibleDigitCandidate[] = forecast.all_digits_detailed || [];
 
-  // Keep selected digit compatible with leading colour automatically when colour flips
   useEffect(() => {
     if (compatList.length > 0 && !compatList.some((c) => c.digit === selectedDigit)) {
       setSelectedDigit(compatList[0].digit);
@@ -67,15 +81,16 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
         round_id: authoritativeTargetRound || forecast.target_round_id,
         selected_colour: col,
         selected_digit: cand ? cand.digit : selectedDigit,
-        colour_stake: 20,
-        digit_stake: 10,
+        colour_stake: colourStake,
+        digit_stake: digitStake,
+        starting_bankroll: startingBankroll,
         colour_prob_entry: forecast.leading_estimate_prob,
         digit_prob_entry: cand ? cand.probability : forecast.leading_digit_prob ?? 0.1,
         model_version: forecast.selected_model_name || "Bayesian Dirichlet Shrinkage (alpha=5)",
       });
-      await loadSplits();
+      await loadLedgerAndSplits();
       setSplitFeedback(
-        `Recorded paper split: ₹20 on ${col} + ₹10 on Digit ${cand ? cand.digit : selectedDigit} for #${authoritativeTargetRound}`
+        `Logged paper split: ₹${colourStake} on ${col} + ₹${digitStake} on Digit ${cand ? cand.digit : selectedDigit} (#${authoritativeTargetRound})`
       );
     } catch (e: any) {
       setSplitFeedback(e.message || "Unable to record paper split");
@@ -87,7 +102,18 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
   const cp = forecast.colour_performance;
   const dp = forecast.digit_performance;
   const seq = forecast.sequential_patterns;
+  const st = forecast.streak_intelligence;
+  const pat = forecast.pattern_intelligence;
+  const leaders = forecast.digit_leaders;
+  const si = forecast.self_improvement;
   const q8 = forecast.reasoning_8q;
+
+  const colorList =
+    seqWindow === 20
+      ? pat?.last_20_colors || []
+      : seqWindow === 50
+      ? pat?.last_50_colors || []
+      : pat?.last_100_colors || [];
 
   const seqDigits =
     seqWindow === 20
@@ -96,14 +122,201 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
       ? seq?.last_50_digits || []
       : seq?.last_100_digits || [];
 
-  const settledSplits = splits.filter((s) => s.status === "SETTLED");
-  const totalSplitPnL = settledSplits.reduce((acc, s) => acc + s.combined_pnl, 0);
-  const currentBankroll = settledSplits[0]?.bankroll_after ?? 10000;
+  const splits: PaperPositionSplit[] = splitSummary?.position_splits || [];
+  const currentBankroll = splitSummary?.current_bankroll ?? startingBankroll;
+  const netPnL = splitSummary?.net_pnl ?? 0;
+  const totalReturn = splitSummary?.total_return ?? 0;
+  const totalStake = splitSummary?.total_stake ?? 0;
+  const colourOnlyPnL = splitSummary?.colour_only_pnl ?? 0;
+  const digitOnlyPnL = splitSummary?.digit_only_pnl ?? 0;
+  const maxDrawdown = splitSummary?.max_drawdown ?? 0;
 
   return (
     <div className="space-y-6">
       {/* ========================================================= */}
-      {/* SECTION C: DIGIT INTELLIGENCE & 5 COMPATIBLE CANDIDATES   */}
+      {/* B. LIVE COLOUR SEQUENCE, STREAK & ALTERNATION OBSERVATORY */}
+      {/* ========================================================= */}
+      {(st || pat || seq) && (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-5 font-mono">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="flex items-center space-x-2">
+              <Flame className="w-5 h-5 text-amber-400" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+                  SECTION B — LIVE SEQUENCE, STREAK &amp; ALTERNATION INTELLIGENCE
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Run-length persistence vs geometric baseline (0.5^k) &amp; smoothed N-gram sequence evaluation
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center space-x-1 text-xs">
+              {([20, 50, 100] as const).map((w) => (
+                <button
+                  key={w}
+                  onClick={() => setSeqWindow(w)}
+                  className={`px-2.5 py-1 rounded border transition cursor-pointer ${
+                    seqWindow === w
+                      ? "bg-amber-500/20 text-amber-300 border-amber-500/40 font-bold"
+                      : "bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200"
+                  }`}
+                >
+                  Last {w}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Last 20 / 50 / 100 Colour + Digit Chips */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-1.5 p-3 rounded-lg bg-slate-950 border border-slate-800">
+              {seqDigits.map((d, idx) => {
+                const isRed = d % 2 === 0;
+                const isV = d === 0 || d === 5;
+                return (
+                  <span
+                    key={`${idx}-${d}`}
+                    title={`Round idx ${idx + 1}: Digit ${d} (${colorList[idx] || (isRed ? "RED" : "GREEN")})`}
+                    className={`w-7 h-7 rounded flex items-center justify-center text-xs font-bold border ${
+                      isRed
+                        ? "bg-red-500/15 text-red-300 border-red-500/30"
+                        : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                    } ${isV ? "ring-1 ring-purple-400" : ""}`}
+                  >
+                    {d}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Streak KPI Row */}
+          {st && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 text-xs">
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 block">ACTIVE STREAK</span>
+                <span className={`text-base font-bold ${st.active_streak_color === "RED" ? "text-red-400" : "text-emerald-400"}`}>
+                  {st.active_streak_color} x{st.active_streak_length}
+                </span>
+                <span className="text-[10px] text-slate-500 block">Base: {(st.baseline_exact_length_prob * 100).toFixed(2)}%</span>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 block">MAX RED / GREEN</span>
+                <span className="text-base font-bold text-slate-100">
+                  {st.max_red_streak}R / {st.max_green_streak}G
+                </span>
+                <span className="text-[10px] text-slate-500 block">Longest Runs</span>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 block">MEAN / MEDIAN RUN</span>
+                <span className="text-base font-bold text-slate-100">
+                  {st.mean_streak_length.toFixed(2)} / {st.median_streak_length.toFixed(1)}
+                </span>
+                <span className="text-[10px] text-slate-500 block">Geometric Exp: 2.00</span>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 block">P(NEXT | STREAK)</span>
+                <span className="text-sm font-bold text-cyan-300">
+                  R {(st.conditional_next_red_prob * 100).toFixed(1)}% / G {(st.conditional_next_green_prob * 100).toFixed(1)}%
+                </span>
+                <span className="text-[10px] text-slate-500 block">Peers: {st.comparable_streak_samples}</span>
+              </div>
+              {pat && (
+                <>
+                  <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                    <span className="text-[10px] text-slate-500 block">TRAILING PATTERN</span>
+                    <span className="text-base font-bold text-amber-300">{pat.current_trailing_pattern || "-"}</span>
+                    <span className="text-[10px] text-slate-500 block">Alt Len: {pat.alternating_run_length}</span>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                    <span className="text-[10px] text-slate-500 block">ALTERNATION CHECK</span>
+                    <span className={`text-sm font-bold ${pat.is_alternating_now ? "text-amber-400" : "text-slate-300"}`}>
+                      {pat.is_alternating_now ? "ALTERNATING" : "MIXED / RUN"}
+                    </span>
+                    <span className="text-[10px] text-slate-500 block">Drift p={seq?.change_point_p.toFixed(2) ?? "-"}</span>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Streak Distribution vs Geometric + Named N-Gram Table */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-[11px]">
+            {st && st.streak_distribution.length > 0 && (
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 overflow-x-auto">
+                <span className="text-[10px] text-slate-400 uppercase font-bold block mb-2">
+                  Run-Length Distribution &amp; Conditional Continuation
+                </span>
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-500">
+                      <th className="py-1 px-2">Len</th>
+                      <th className="py-1 px-2">Obs</th>
+                      <th className="py-1 px-2">Obs% vs Geo%</th>
+                      <th className="py-1 px-2">Continue%</th>
+                      <th className="py-1 px-2">Reverse%</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                    {st.streak_distribution.map((b) => (
+                      <tr key={b.length}>
+                        <td className="py-1 px-2 font-bold">{b.length === 6 ? "6+" : `x${b.length}`}</td>
+                        <td className="py-1 px-2">{b.observed_count}</td>
+                        <td className="py-1 px-2">
+                          {(b.observed_freq * 100).toFixed(1)}% / {(b.expected_freq_baseline * 100).toFixed(1)}%
+                        </td>
+                        <td className="py-1 px-2 text-emerald-400">{(b.empirical_continue_prob * 100).toFixed(1)}%</td>
+                        <td className="py-1 px-2 text-amber-300">{(b.empirical_reverse_prob * 100).toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {pat && pat.pattern_stats.length > 0 && (
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 overflow-x-auto">
+                <span className="text-[10px] text-slate-400 uppercase font-bold block mb-2">
+                  Named Alternating &amp; Repeated Sequence N-Grams (Causal OOS)
+                </span>
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-500">
+                      <th className="py-1 px-2">Pattern</th>
+                      <th className="py-1 px-2">Obs</th>
+                      <th className="py-1 px-2">Next R / G</th>
+                      <th className="py-1 px-2">Smoothed R%</th>
+                      <th className="py-1 px-2">OOS Acc (N)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                    {pat.pattern_stats.map((ps) => (
+                      <tr key={ps.pattern}>
+                        <td className="py-1 px-2 font-bold text-slate-100">{ps.pattern}</td>
+                        <td className="py-1 px-2">{ps.occurrences}</td>
+                        <td className="py-1 px-2">{ps.next_red_count}R / {ps.next_green_count}G</td>
+                        <td className="py-1 px-2">{(ps.smoothed_next_red_prob * 100).toFixed(1)}%</td>
+                        <td className={`py-1 px-2 ${ps.has_oos_edge ? "text-emerald-400 font-bold" : "text-slate-400"}`}>
+                          {ps.oos_samples > 0 ? `${(ps.oos_accuracy * 100).toFixed(1)}% (${ps.oos_samples})` : "Low N"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {st && (
+            <p className="text-xs text-slate-300 bg-slate-950/70 p-3 rounded-lg border border-slate-800">
+              {st.streak_verdict} {seq ? `• ${seq.statistical_verdict}` : ""}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* C. DIGIT SELECTION, LEADERS & 0-9 PROBABILITY TABLE       */}
       {/* ========================================================= */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
@@ -111,72 +324,83 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
             <Hash className="w-5 h-5 text-cyan-400" />
             <div>
               <h3 className="font-mono text-sm font-bold text-slate-100 uppercase tracking-wider">
-                SECTION C — CONDITIONAL &amp; FULL 0–9 DIGIT INTELLIGENCE
+                SECTION C — CONDITIONAL DIGIT SELECTION &amp; LEADER DISTINCTION
               </h3>
               <p className="text-[11px] font-mono text-slate-400">
-                5 digits compatible with {forecast.leading_estimate} ranked by P(D | C) and Dirichlet-Markov shrinkage
+                5 digits matching {forecast.leading_estimate} ranked by P(D | C), contrasted against raw historical frequency
               </p>
             </div>
           </div>
           <span className="px-2.5 py-1 rounded text-[11px] font-mono bg-slate-950 border border-slate-800 text-slate-300">
-            Top-3 Candidates: #{forecast.leading_digit ?? "-"}, #{forecast.second_best_digit ?? "-"}, #{forecast.third_best_digit ?? "-"}
+            Top-3: #{forecast.leading_digit ?? "-"}, #{forecast.second_best_digit ?? "-"}, #{forecast.third_best_digit ?? "-"}
           </span>
         </div>
+
+        {/* Distinct Role Leaders */}
+        {leaders && (
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-[11px] font-mono">
+            {[
+              ["Historical Volume Leader", `Digit ${leaders.historical_volume_leader}`, "text-slate-300"],
+              ["Recent-20 Volume Leader", `Digit ${leaders.recent_volume_leader}`, "text-amber-300"],
+              ["Bayesian 10-Digit Leader", `Digit ${leaders.bayesian_prob_leader}`, "text-indigo-300"],
+              [`Markov Leader (N=${leaders.sequential_transition_support})`, `Digit ${leaders.sequential_transition_leader}`, "text-purple-300"],
+              [`Final ${forecast.leading_estimate} Pick`, `Digit ${leaders.selected_digit_candidate}`, "text-cyan-300 font-bold"],
+            ].map(([lbl, val, cls]) => (
+              <div key={lbl} className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                <span className="text-[9px] text-slate-500 uppercase block">{lbl}</span>
+                <span className={`text-sm font-bold ${cls}`}>{val}</span>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Top 5 Compatible Digits Cards */}
         {compatList.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {compatList.map((cand) => {
-              const isBest = cand.rank === 1;
-              return (
-                <div
-                  key={cand.digit}
-                  className={`p-3.5 rounded-xl border font-mono space-y-2 ${
-                    isBest
-                      ? "bg-cyan-500/10 border-cyan-500/40 shadow-md"
-                      : "bg-slate-950/70 border-slate-800"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300 font-bold">
-                      RANK #{cand.rank}
+            {compatList.map((cand) => (
+              <div
+                key={cand.digit}
+                className={`p-3.5 rounded-xl border font-mono space-y-2 ${
+                  cand.rank === 1
+                    ? "bg-cyan-500/10 border-cyan-500/40 shadow-md"
+                    : "bg-slate-950/70 border-slate-800"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300 font-bold">
+                    RANK #{cand.rank}
+                  </span>
+                  {cand.has_violet && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-bold">
+                      +VIOLET
                     </span>
-                    {cand.has_violet && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-bold">
-                        +VIOLET
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-baseline justify-between">
-                    <span
-                      className={`text-3xl font-black ${
-                        forecast.leading_estimate === "RED" ? "text-red-400" : "text-emerald-400"
-                      }`}
-                    >
-                      {cand.digit}
+                  )}
+                </div>
+                <div className="flex items-baseline justify-between">
+                  <span className={`text-3xl font-black ${forecast.leading_estimate === "RED" ? "text-red-400" : "text-emerald-400"}`}>
+                    {cand.digit}
+                  </span>
+                  <div className="text-right">
+                    <span className="text-sm font-bold text-slate-100 block">
+                      {(cand.conditional_prob_given_color * 100).toFixed(1)}%
                     </span>
-                    <div className="text-right">
-                      <span className="text-sm font-bold text-slate-100 block">
-                        {(cand.conditional_prob_given_color * 100).toFixed(1)}%
-                      </span>
-                      <span className="text-[10px] text-slate-400 block">
-                        P(d|{forecast.leading_estimate[0]}) • Abs {(cand.probability * 100).toFixed(1)}%
-                      </span>
-                    </div>
-                  </div>
-                  <div className="text-[10px] text-slate-400 space-y-0.5 pt-1 border-t border-slate-800/80">
-                    <div className="flex justify-between">
-                      <span>Hist: {cand.historical_count} ({(cand.historical_freq * 100).toFixed(1)}%)</span>
-                      <span>L20: {cand.recent_count_20}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Trans: {cand.transition_count_from_prev}</span>
-                      <span>{(cand.transition_prob_from_prev * 100).toFixed(1)}%</span>
-                    </div>
+                    <span className="text-[10px] text-slate-400 block">
+                      Abs {(cand.probability * 100).toFixed(1)}%
+                    </span>
                   </div>
                 </div>
-              );
-            })}
+                <div className="text-[10px] text-slate-400 space-y-0.5 pt-1 border-t border-slate-800/80">
+                  <div className="flex justify-between">
+                    <span>Hist: {cand.historical_count}</span>
+                    <span>L20: {cand.recent_count_20}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Trans: {cand.transition_count_from_prev}</span>
+                    <span>{(cand.transition_prob_from_prev * 100).toFixed(1)}%</span>
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         )}
 
@@ -188,12 +412,11 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                 <tr className="border-b border-slate-800 text-slate-500 uppercase">
                   <th className="py-2 px-2">Digit</th>
                   <th className="py-2 px-2">Rank</th>
-                  <th className="py-2 px-2">Obs Count</th>
-                  <th className="py-2 px-2">Hist Freq</th>
+                  <th className="py-2 px-2">Obs</th>
+                  <th className="py-2 px-2">Hist %</th>
                   <th className="py-2 px-2">Recent-20</th>
                   <th className="py-2 px-2">Smoothed P(d)</th>
                   <th className="py-2 px-2">P(d | Colour)</th>
-                  <th className="py-2 px-2">Prev→d</th>
                   <th className="py-2 px-2">95% Wilson CI</th>
                 </tr>
               </thead>
@@ -203,20 +426,15 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                   return (
                     <tr key={d.digit} className={isCompat ? "bg-slate-950/60" : "opacity-75"}>
                       <td className="py-1.5 px-2 font-bold">
-                        <span className={d.digit % 2 === 0 ? "text-red-400" : "text-emerald-400"}>
-                          {d.digit}
-                        </span>
+                        <span className={d.digit % 2 === 0 ? "text-red-400" : "text-emerald-400"}>{d.digit}</span>
                         {d.has_violet && <span className="text-purple-400 ml-1">+V</span>}
                       </td>
                       <td className="py-1.5 px-2">#{d.rank}</td>
                       <td className="py-1.5 px-2">{d.historical_count}</td>
                       <td className="py-1.5 px-2">{(d.historical_freq * 100).toFixed(1)}%</td>
-                      <td className="py-1.5 px-2">{d.recent_count_20} ({(d.recent_freq_20 * 100).toFixed(0)}%)</td>
+                      <td className="py-1.5 px-2">{d.recent_count_20}</td>
                       <td className="py-1.5 px-2 font-bold text-slate-100">{(d.probability * 100).toFixed(2)}%</td>
                       <td className="py-1.5 px-2 text-cyan-300">{(d.conditional_prob_given_color * 100).toFixed(1)}%</td>
-                      <td className="py-1.5 px-2">
-                        {d.transition_count_from_prev} ({(d.transition_prob_from_prev * 100).toFixed(1)}%)
-                      </td>
                       <td className="py-1.5 px-2 text-slate-400">
                         [{(d.ci_lower * 100).toFixed(1)}% - {(d.ci_upper * 100).toFixed(1)}%]
                       </td>
@@ -230,194 +448,178 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
       </div>
 
       {/* ========================================================= */}
-      {/* SECTION D: SEQUENTIAL PATTERN OBSERVATORY                 */}
+      {/* D. IMMUTABLE PREDICTION LEDGER                            */}
       {/* ========================================================= */}
-      {seq && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-            <div className="flex items-center space-x-2">
-              <GitBranch className="w-5 h-5 text-purple-400" />
-              <h3 className="font-mono text-sm font-bold text-slate-100 uppercase tracking-wider">
-                SECTION D — SEQUENTIAL PATTERN OBSERVATORY
-              </h3>
-            </div>
-            <div className="flex items-center space-x-1 font-mono text-xs">
-              {([20, 50, 100] as const).map((w) => (
-                <button
-                  key={w}
-                  onClick={() => setSeqWindow(w)}
-                  className={`px-2.5 py-1 rounded border transition cursor-pointer ${
-                    seqWindow === w
-                      ? "bg-purple-500/20 text-purple-300 border-purple-500/40 font-bold"
-                      : "bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200"
-                  }`}
-                >
-                  Last {w}
-                </button>
-              ))}
-            </div>
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div className="flex items-center space-x-2">
+            <History className="w-5 h-5 text-emerald-400" />
+            <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+              SECTION D — IMMUTABLE CHRONOLOGICAL PREDICTION LEDGER
+            </h3>
           </div>
-
-          {/* Digit Sequence Strip */}
-          <div className="flex flex-wrap gap-1.5 p-3 rounded-lg bg-slate-950 border border-slate-800 font-mono">
-            {seqDigits.map((d, idx) => {
-              const isRed = d % 2 === 0;
-              const isV = d === 0 || d === 5;
-              return (
-                <span
-                  key={`${idx}-${d}`}
-                  className={`w-7 h-7 rounded flex items-center justify-center text-xs font-bold border ${
-                    isRed
-                      ? "bg-red-500/15 text-red-300 border-red-500/30"
-                      : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                  } ${isV ? "ring-1 ring-purple-400" : ""}`}
-                >
-                  {d}
-                </span>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono text-xs">
-            <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-              <span className="text-[10px] text-slate-500 uppercase font-bold block">Digit Repeats &amp; ACF</span>
-              <span className="text-slate-200 font-bold block">
-                Repeats: {seq.consecutive_digit_repeats} (Exp: {seq.expected_digit_repeats.toFixed(1)})
-              </span>
-              <span className="text-[11px] text-slate-400 block">
-                Ljung-Box Q(5): {seq.ljung_box_q.toFixed(2)} (p = {seq.ljung_box_p.toFixed(3)})
-              </span>
-              <span className="text-[10px] text-slate-500 block">
-                ACF[1..5]: {seq.digit_acf_lags.map((v) => v.toFixed(2)).join(", ")}
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-              <span className="text-[10px] text-slate-500 uppercase font-bold block">Change-Point Check</span>
-              <span className={`font-bold block ${seq.change_point_detected ? "text-amber-400" : "text-emerald-400"}`}>
-                {seq.change_point_detected ? "REGIME SHIFT DETECTED" : "STATIONARY SEQUENCE"}
-              </span>
-              <span className="text-[11px] text-slate-400 block">
-                Half-Split |Z| = {seq.change_point_z.toFixed(3)} (p = {seq.change_point_p.toFixed(3)})
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-              <span className="text-[10px] text-slate-500 uppercase font-bold block">Top Repeated Transitions</span>
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {seq.top_repeated_transitions.slice(0, 6).map((tr, i) => (
-                  <span
-                    key={i}
-                    className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300"
-                    title={`${tr.count}/${tr.total_from_prev} from digit ${tr.prev_digit}`}
-                  >
-                    {tr.prev_digit}→{tr.next_digit}: {tr.count}/{tr.total_from_prev} ({(tr.conditional_prob * 100).toFixed(0)}%)
-                  </span>
-                ))}
-                {seq.top_repeated_transitions.length === 0 && (
-                  <span className="text-slate-500 text-[11px]">No repeated pair with N≥5 support yet.</span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <p className="text-xs font-mono text-slate-300 bg-slate-950/70 p-3 rounded-lg border border-slate-800">
-            {seq.statistical_verdict}
-          </p>
+          <span className="text-xs text-slate-400">Latest {snapshots.length} Frozen Forecasts</span>
         </div>
-      )}
+
+        <div className="overflow-x-auto max-h-64 overflow-y-auto">
+          <table className="w-full text-left text-[11px] border-collapse">
+            <thead>
+              <tr className="border-b border-slate-800 text-slate-500 uppercase">
+                <th className="py-2 px-2">Round</th>
+                <th className="py-2 px-2">Colour Pick</th>
+                <th className="py-2 px-2">Digit Pick</th>
+                <th className="py-2 px-2">Streak / Pattern</th>
+                <th className="py-2 px-2">Actual</th>
+                <th className="py-2 px-2">Colour Res</th>
+                <th className="py-2 px-2">Digit Res</th>
+                <th className="py-2 px-2">Combined</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60 text-slate-300">
+              {snapshots.slice(0, 20).map((s) => (
+                <tr key={s.id}>
+                  <td className="py-1.5 px-2">#{s.target_round_id.slice(-6)}</td>
+                  <td className="py-1.5 px-2">
+                    <span className={s.leading_color === "RED" ? "text-red-400 font-bold" : "text-emerald-400 font-bold"}>
+                      {s.leading_color}
+                    </span>{" "}
+                    ({(s.leading_prob * 100).toFixed(1)}%)
+                  </td>
+                  <td className="py-1.5 px-2">
+                    {s.predicted_digit !== null && s.predicted_digit !== undefined
+                      ? `#${s.predicted_digit} (${((s.predicted_digit_prob || 0.1) * 100).toFixed(1)}%)`
+                      : "-"}
+                  </td>
+                  <td className="py-1.5 px-2 text-slate-400">
+                    {s.streak_context || "-"} {s.detected_pattern ? `/ ${s.detected_pattern}` : ""}
+                  </td>
+                  <td className="py-1.5 px-2">
+                    {s.actual_digit !== null ? `D${s.actual_digit} (${s.actual_color})` : "Pending"}
+                  </td>
+                  <td className={`py-1.5 px-2 font-bold ${s.evaluated_outcome === "CORRECT" ? "text-emerald-400" : s.evaluated_outcome === "INCORRECT" ? "text-rose-400" : "text-slate-400"}`}>
+                    {s.evaluated_outcome || s.status}
+                  </td>
+                  <td className={`py-1.5 px-2 ${s.digit_outcome === "TOP1_HIT" ? "text-cyan-300 font-bold" : s.digit_outcome === "TOP3_HIT" ? "text-amber-300" : "text-slate-400"}`}>
+                    {s.digit_outcome || "-"}
+                  </td>
+                  <td className="py-1.5 px-2 text-[10px]">
+                    {s.combined_outcome || (s.status === "PENDING" ? "FROZEN" : "-")}
+                  </td>
+                </tr>
+              ))}
+              {snapshots.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="py-6 text-center text-slate-500">
+                    No frozen prediction snapshots recorded yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       {/* ========================================================= */}
-      {/* SECTION E: INDEPENDENT COLOUR vs DIGIT ACCURACY           */}
+      {/* E. SELF-IMPROVEMENT ANALYTICS & SEPARATE ACCURACY         */}
       {/* ========================================================= */}
       {cp && dp && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Independent Colour Metrics */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center space-x-2">
-                <Target className="w-5 h-5 text-emerald-400" />
-                <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
-                  SECTION E1 — COLOUR ACCURACY (50% BASE)
-                </h3>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center space-x-2">
+                  <Target className="w-5 h-5 text-emerald-400" />
+                  <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+                    SECTION E1 — COLOUR PERFORMANCE (50% BASE)
+                  </h3>
+                </div>
+                <span className="text-xs text-slate-400">N={cp.total_evaluated} OOS</span>
               </div>
-              <span className="text-xs text-slate-400">OOS N={cp.total_evaluated}</span>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">OVERALL ({cp.total_evaluated})</span>
+                  <span className="text-lg font-bold text-slate-100">{(cp.overall_accuracy * 100).toFixed(1)}%</span>
+                  <span className="text-[10px] text-slate-400 block">{cp.correct}W / {cp.incorrect}L</span>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">LAST 20 / 50 / 100</span>
+                  <span className="text-sm font-bold text-emerald-400">
+                    {(cp.rolling_20_acc * 100).toFixed(0)}% / {(cp.rolling_50_acc * 100).toFixed(0)}% / {(cp.rolling_100_acc * 100).toFixed(0)}%
+                  </span>
+                  <span className="text-[10px] text-slate-500 block">Edge: {((cp.overall_accuracy - 0.5) * 100).toFixed(1)}%</span>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">COLOUR BRIER / BSS</span>
+                  <span className="text-base font-bold text-slate-100">{cp.brier_score.toFixed(4)}</span>
+                  <span className={`text-[10px] block ${cp.brier_skill_score > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                    BSS: {(cp.brier_skill_score * 100).toFixed(2)}%
+                  </span>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">LOG-LOSS / DM P</span>
+                  <span className="text-base font-bold text-slate-100">{cp.log_loss.toFixed(4)}</span>
+                  <span className="text-[10px] text-slate-400 block">DM p = {cp.dm_p_value.toFixed(3)}</span>
+                </div>
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <span className="text-[10px] text-slate-500 block">OVERALL OOS</span>
-                <span className="text-lg font-bold text-slate-100">{(cp.overall_accuracy * 100).toFixed(1)}%</span>
-                <span className="text-[10px] text-slate-400 block">{cp.correct}W / {cp.incorrect}L</span>
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center space-x-2">
+                  <BarChart3 className="w-5 h-5 text-cyan-400" />
+                  <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+                    SECTION E2 — DIGIT PERFORMANCE (10% BASE)
+                  </h3>
+                </div>
+                <span className="text-xs text-slate-400">N={dp.total_evaluated} OOS</span>
               </div>
-              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <span className="text-[10px] text-slate-500 block">ROLLING 20/50/100</span>
-                <span className="text-sm font-bold text-emerald-400">
-                  {(cp.rolling_20_acc * 100).toFixed(0)}% / {(cp.rolling_50_acc * 100).toFixed(0)}% / {(cp.rolling_100_acc * 100).toFixed(0)}%
-                </span>
-                <span className="text-[10px] text-slate-500 block">Null: 50.0%</span>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <span className="text-[10px] text-slate-500 block">COLOUR BRIER / BSS</span>
-                <span className="text-base font-bold text-slate-100">{cp.brier_score.toFixed(4)}</span>
-                <span className={`text-[10px] block ${cp.brier_skill_score > 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                  BSS: {(cp.brier_skill_score * 100).toFixed(2)}%
-                </span>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <span className="text-[10px] text-slate-500 block">LOG-LOSS / DM P</span>
-                <span className="text-base font-bold text-slate-100">{cp.log_loss.toFixed(4)}</span>
-                <span className="text-[10px] text-slate-400 block">
-                  DM p = {cp.dm_p_value.toFixed(3)} • Cal MAE {(cp.calibration_error * 100).toFixed(1)}%
-                </span>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">TOP-1 ({dp.top1_hits}/{dp.total_evaluated})</span>
+                  <span className="text-lg font-bold text-slate-100">{(dp.top1_accuracy * 100).toFixed(1)}%</span>
+                  <span className="text-[10px] text-slate-400 block">vs 10.0% Base</span>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">LAST 20 / 50 / 100</span>
+                  <span className="text-sm font-bold text-cyan-400">
+                    {((dp.rolling_20_acc ?? dp.top1_accuracy) * 100).toFixed(0)}% / {((dp.rolling_50_acc ?? dp.top1_accuracy) * 100).toFixed(0)}% / {((dp.rolling_100_acc ?? dp.top1_accuracy) * 100).toFixed(0)}%
+                  </span>
+                  <span className="text-[10px] text-slate-500 block">Top-3: {(dp.top3_accuracy * 100).toFixed(1)}%</span>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">COND | COLOUR (20%)</span>
+                  <span className="text-base font-bold text-slate-100">{(dp.conditional_top1_accuracy * 100).toFixed(1)}%</span>
+                  <span className="text-[10px] text-slate-400 block">{dp.conditional_top1_hits}/{dp.conditional_evaluated}</span>
+                </div>
+                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">DIGIT BRIER / LL</span>
+                  <span className="text-base font-bold text-slate-100">{dp.digit_brier_score.toFixed(4)}</span>
+                  <span className="text-[10px] text-slate-400 block">LL {dp.digit_log_loss.toFixed(3)}</span>
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Independent Digit Metrics */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center space-x-2">
-                <BarChart3 className="w-5 h-5 text-cyan-400" />
-                <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
-                  SECTION E2 — DIGIT ACCURACY (10% BASE)
-                </h3>
-              </div>
-              <span className="text-xs text-slate-400">OOS N={dp.total_evaluated}</span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <span className="text-[10px] text-slate-500 block">TOP-1 EXACT (vs 10%)</span>
-                <span className="text-lg font-bold text-slate-100">{(dp.top1_accuracy * 100).toFixed(1)}%</span>
-                <span className="text-[10px] text-slate-400 block">{dp.top1_hits}/{dp.total_evaluated}</span>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <span className="text-[10px] text-slate-500 block">TOP-2 / TOP-3 (vs 30%)</span>
-                <span className="text-sm font-bold text-cyan-400">
-                  {(dp.top2_accuracy * 100).toFixed(1)}% / {(dp.top3_accuracy * 100).toFixed(1)}%
+          {si && (
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 font-mono text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-purple-300 flex items-center gap-2 uppercase">
+                  <Brain className="w-4 h-4" /> Self-Improvement &amp; Error Audit (Snapshots: N={si.total_snapshots_evaluated})
                 </span>
-                <span className="text-[10px] text-slate-500 block">{dp.top3_hits} Top-3 hits</span>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <span className="text-[10px] text-slate-500 block">COND | COLOUR (vs 20%)</span>
-                <span className="text-base font-bold text-slate-100">{(dp.conditional_top1_accuracy * 100).toFixed(1)}%</span>
-                <span className="text-[10px] text-slate-400 block">{dp.conditional_top1_hits}/{dp.conditional_evaluated}</span>
-              </div>
-              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                <span className="text-[10px] text-slate-500 block">DIGIT BRIER / LL</span>
-                <span className="text-base font-bold text-slate-100">{dp.digit_brier_score.toFixed(4)}</span>
-                <span className="text-[10px] text-slate-400 block">
-                  LL {dp.digit_log_loss.toFixed(3)} • DM p={dp.dm_p_value.toFixed(3)}
+                <span className="text-[11px] text-slate-400">
+                  Both: {si.both_correct_count} • Partial: {si.partially_correct_count} • Both Miss: {si.both_incorrect_count} • Alpha: {si.recommended_regularization_alpha}
                 </span>
               </div>
+              <p className="text-slate-300">{si.calibration_note}</p>
             </div>
-          </div>
+          )}
         </div>
       )}
 
       {/* ========================================================= */}
-      {/* SECTION F: 8-QUESTION MATHEMATICAL REASONING              */}
+      {/* 8-QUESTION REASONING                                      */}
       {/* ========================================================= */}
       {q8 && (
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
@@ -425,14 +627,10 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
             <div className="flex items-center space-x-2">
               <HelpCircle className="w-5 h-5 text-indigo-400" />
               <h3 className="font-mono text-sm font-bold text-slate-100 uppercase tracking-wider">
-                SECTION F — 8-QUESTION MATHEMATICAL REASONING
+                8-QUESTION QUANTITATIVE REASONING
               </h3>
             </div>
-            <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-              Non-Arbitrary Quantitative Explanation
-            </span>
           </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
             {[
               ["1. Why Colour Selected", q8.why_colour_selected],
@@ -454,7 +652,7 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
       )}
 
       {/* ========================================================= */}
-      {/* SECTION 8: RESEARCH POSITION SIMULATOR (₹20 + ₹10 SPLIT)  */}
+      {/* F. PAPER PERFORMANCE & ₹20 + ₹10 TRACKER (₹300 BANKROLL)  */}
       {/* ========================================================= */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
@@ -462,46 +660,86 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
             <Calculator className="w-5 h-5 text-amber-400" />
             <div>
               <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
-                PAPER RESEARCH POSITION SIMULATOR (₹20 COLOUR + ₹10 EXACT DIGIT)
+                SECTION F — PAPER POSITION TRACKER (₹{colourStake} + ₹{digitStake} = ₹{colourStake + digitStake})
               </h3>
               <p className="text-[11px] text-slate-400">
-                Read-only empirical payout simulator • Colour 1.96x (1.47x dual) &amp; Digit 9.0x • Zero auto-betting or stake escalation
+                Paper-only tracker • Starting Bankroll ₹{startingBankroll} • Return vs Net Profit strictly separated • Zero loss recovery
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3 text-xs">
-            <span className="text-slate-400">
-              Bankroll: <strong className="text-emerald-400">₹{currentBankroll.toFixed(2)}</strong>
-            </span>
-            <span className="text-slate-400">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <span>Bankroll: <strong className="text-emerald-400">₹{currentBankroll.toFixed(2)}</strong></span>
+            <span>Return: <strong className="text-slate-200">₹{totalReturn.toFixed(2)} / ₹{totalStake.toFixed(0)}</strong></span>
+            <span>
               Net PnL:{" "}
-              <strong className={totalSplitPnL >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                {totalSplitPnL >= 0 ? `+₹${totalSplitPnL.toFixed(2)}` : `-₹${Math.abs(totalSplitPnL).toFixed(2)}`}
+              <strong className={netPnL >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                {netPnL >= 0 ? `+₹${netPnL.toFixed(2)}` : `-₹${Math.abs(netPnL).toFixed(2)}`}
               </strong>
             </span>
-            <span className="text-slate-400">
-              Max DD: <strong className="text-amber-400">₹{maxDrawdown.toFixed(2)}</strong>
-            </span>
+            <span>Max DD: <strong className="text-amber-400">₹{maxDrawdown.toFixed(2)}</strong></span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+            <span className="text-[10px] text-slate-500 block">COLOUR-ONLY PNL</span>
+            <strong className={colourOnlyPnL >= 0 ? "text-emerald-400" : "text-rose-400"}>
+              {colourOnlyPnL >= 0 ? `+₹${colourOnlyPnL.toFixed(2)}` : `-₹${Math.abs(colourOnlyPnL).toFixed(2)}`}
+            </strong>
+          </div>
+          <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+            <span className="text-[10px] text-slate-500 block">DIGIT-ONLY PNL</span>
+            <strong className={digitOnlyPnL >= 0 ? "text-emerald-400" : "text-rose-400"}>
+              {digitOnlyPnL >= 0 ? `+₹${digitOnlyPnL.toFixed(2)}` : `-₹${Math.abs(digitOnlyPnL).toFixed(2)}`}
+            </strong>
+          </div>
+          <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+            <span className="text-[10px] text-slate-500 block">OUTCOME BREAKDOWN</span>
+            <strong className="text-slate-200">
+              {splitSummary?.wins_both ?? 0}B / {splitSummary?.wins_colour_only ?? 0}C / {splitSummary?.wins_digit_only ?? 0}D
+            </strong>
+          </div>
+          <div className="p-2.5 rounded bg-slate-950 border border-slate-800 flex items-center gap-2">
+            <div>
+              <span className="text-[10px] text-slate-500 block">STAKES (₹C / ₹D / BANK)</span>
+              <div className="flex items-center gap-1 mt-0.5">
+                <input
+                  type="number"
+                  value={colourStake}
+                  min={1}
+                  onChange={(e) => setColourStake(Math.max(1, Number(e.target.value) || 20))}
+                  className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-slate-200 text-[11px]"
+                />
+                <input
+                  type="number"
+                  value={digitStake}
+                  min={1}
+                  onChange={(e) => setDigitStake(Math.max(1, Number(e.target.value) || 10))}
+                  className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-slate-200 text-[11px]"
+                />
+                <input
+                  type="number"
+                  value={startingBankroll}
+                  min={50}
+                  onChange={(e) => setStartingBankroll(Math.max(50, Number(e.target.value) || 300))}
+                  className="w-14 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-slate-200 text-[11px]"
+                />
+              </div>
+            </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-950/70 p-4 rounded-xl border border-slate-800 text-xs">
           <div className="flex flex-wrap items-center gap-3">
             <div>
-              <span className="text-[10px] text-slate-500 block">PRIMARY (₹20)</span>
-              <span
-                className={`text-sm font-bold ${
-                  forecast.leading_estimate === "RED" ? "text-red-400" : "text-emerald-400"
-                }`}
-              >
+              <span className="text-[10px] text-slate-500 block">PRIMARY (₹{colourStake})</span>
+              <span className={`text-sm font-bold ${forecast.leading_estimate === "RED" ? "text-red-400" : "text-emerald-400"}`}>
                 {forecast.leading_estimate} ({(forecast.leading_estimate_prob * 100).toFixed(1)}%)
               </span>
             </div>
-
             <span className="text-slate-600">+</span>
-
             <div>
-              <span className="text-[10px] text-slate-500 block">COMPATIBLE DIGIT (₹10)</span>
+              <span className="text-[10px] text-slate-500 block">COMPATIBLE DIGIT (₹{digitStake})</span>
               <div className="flex items-center gap-1.5 mt-0.5">
                 {compatList.map((c) => (
                   <button
@@ -528,8 +766,8 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
             {submittingSplit
               ? "Recording..."
               : isArchiveFallback
-              ? `Log Paper Split (#${authoritativeTargetRound} Archive)`
-              : `Log ₹30 Paper Split (#${authoritativeTargetRound})`}
+              ? `Log Paper Position (#${authoritativeTargetRound} Archive)`
+              : `Log ₹${colourStake + digitStake} Paper Position (#${authoritativeTargetRound})`}
           </button>
         </div>
 
@@ -545,12 +783,12 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
               <thead>
                 <tr className="border-b border-slate-800 text-slate-500 uppercase">
                   <th className="py-1.5 px-2">Round</th>
-                  <th className="py-1.5 px-2">Colour (₹20)</th>
-                  <th className="py-1.5 px-2">Digit (₹10)</th>
+                  <th className="py-1.5 px-2">Colour</th>
+                  <th className="py-1.5 px-2">Digit</th>
                   <th className="py-1.5 px-2">Actual</th>
                   <th className="py-1.5 px-2">Colour PnL</th>
                   <th className="py-1.5 px-2">Digit PnL</th>
-                  <th className="py-1.5 px-2">Combined</th>
+                  <th className="py-1.5 px-2">Net Combined</th>
                   <th className="py-1.5 px-2">Status</th>
                 </tr>
               </thead>
@@ -558,15 +796,9 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                 {splits.slice(0, 15).map((s) => (
                   <tr key={s.id}>
                     <td className="py-1.5 px-2">#{s.round_id.slice(-6)}</td>
-                    <td className="py-1.5 px-2">
-                      {s.selected_colour} ({(s.colour_prob_entry * 100).toFixed(0)}%)
-                    </td>
-                    <td className="py-1.5 px-2">
-                      #{s.selected_digit} ({(s.digit_prob_entry * 100).toFixed(1)}%)
-                    </td>
-                    <td className="py-1.5 px-2">
-                      {s.actual_digit !== null ? `${s.actual_digit} (${s.actual_color})` : "Pending"}
-                    </td>
+                    <td className="py-1.5 px-2">{s.selected_colour} (₹{s.colour_stake})</td>
+                    <td className="py-1.5 px-2">#{s.selected_digit} (₹{s.digit_stake})</td>
+                    <td className="py-1.5 px-2">{s.actual_digit !== null ? `${s.actual_digit} (${s.actual_color})` : "Pending"}</td>
                     <td className={`py-1.5 px-2 ${s.colour_pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                       {s.colour_pnl >= 0 ? `+₹${s.colour_pnl.toFixed(2)}` : `-₹${Math.abs(s.colour_pnl).toFixed(2)}`}
                     </td>

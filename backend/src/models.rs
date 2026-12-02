@@ -481,6 +481,9 @@ pub struct IndependentDigitMetrics {
     pub top1_accuracy: f64,
     pub top2_accuracy: f64,
     pub top3_accuracy: f64,
+    pub rolling_20_acc: f64,
+    pub rolling_50_acc: f64,
+    pub rolling_100_acc: f64,
     pub conditional_evaluated: usize,
     pub conditional_top1_hits: usize,
     pub conditional_top1_accuracy: f64,
@@ -490,6 +493,103 @@ pub struct IndependentDigitMetrics {
     pub baseline_digit_log_loss: f64,
     pub dm_p_value: f64,
     pub calibration_error: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreakBucketStats {
+    pub length: usize,
+    pub observed_count: usize,
+    pub observed_freq: f64,
+    pub expected_freq_baseline: f64,
+    pub next_red_count: usize,
+    pub next_green_count: usize,
+    pub empirical_continue_prob: f64,
+    pub empirical_reverse_prob: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreakIntelligence {
+    pub active_streak_color: String,
+    pub active_streak_length: usize,
+    pub current_red_streak: usize,
+    pub current_green_streak: usize,
+    pub max_red_streak: usize,
+    pub max_green_streak: usize,
+    pub mean_streak_length: f64,
+    pub median_streak_length: f64,
+    pub baseline_exact_length_prob: f64,
+    pub conditional_next_red_prob: f64,
+    pub conditional_next_green_prob: f64,
+    pub comparable_streak_samples: usize,
+    pub streak_distribution: Vec<StreakBucketStats>,
+    pub streak_verdict: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ColorPatternStat {
+    pub pattern: String,
+    pub occurrences: usize,
+    pub baseline_prob: f64,
+    pub next_red_count: usize,
+    pub next_green_count: usize,
+    pub smoothed_next_red_prob: f64,
+    pub smoothed_next_green_prob: f64,
+    pub ci_lower_red: f64,
+    pub ci_upper_red: f64,
+    pub oos_samples: usize,
+    pub oos_accuracy: f64,
+    pub has_oos_edge: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlternatingPatternIntelligence {
+    pub last_20_colors: Vec<String>,
+    pub last_50_colors: Vec<String>,
+    pub last_100_colors: Vec<String>,
+    pub current_trailing_pattern: String,
+    pub is_alternating_now: bool,
+    pub alternating_run_length: usize,
+    pub pattern_stats: Vec<ColorPatternStat>,
+    pub alternating_verdict: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DigitRoleLeaders {
+    pub historical_volume_leader: i32,
+    pub recent_volume_leader: i32,
+    pub bayesian_prob_leader: i32,
+    pub sequential_transition_leader: i32,
+    pub sequential_transition_support: usize,
+    pub selected_digit_candidate: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoundDecisionStatus {
+    pub pattern_status: String,     // "LOW_OBSERVATION_COUNT", "LONG_STREAK_OBSERVED", "ALTERNATING_SEQUENCE_OBSERVED", "REPEATED_PATTERN_OBSERVED", "DISTRIBUTION_SHIFT", "UNSTABLE_MODEL", "NO_VALIDATED_PREDICTIVE_SIGNAL", "EXPERIMENTAL_SIGNAL", "VALIDATED_SIGNAL"
+    pub pattern_flags: Vec<String>,
+    pub position_status: String,    // "PAPER_POSITION_AVAILABLE", "OBSERVE_ONLY", "INSUFFICIENT_EVIDENCE", "DATA_STALE", "LIVE_FEED_UNAVAILABLE"
+    pub colour_allocation_inr: f64, // 20.0
+    pub digit_allocation_inr: f64,  // 10.0
+    pub total_allocation_inr: f64,  // 30.0
+    pub starting_bankroll_inr: f64, // 300.0
+    pub skip_recommended: bool,
+    pub decision_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfImprovementReport {
+    pub total_snapshots_evaluated: usize,
+    pub colour_hit_rate: f64,
+    pub digit_top1_rate: f64,
+    pub digit_top3_rate: f64,
+    pub both_correct_count: usize,
+    pub partially_correct_count: usize,
+    pub both_incorrect_count: usize,
+    pub streak_feature_helpful: bool,
+    pub transition_model_vs_baseline_bss: f64,
+    pub recent_degradation_detected: bool,
+    pub recommended_regularization_alpha: f64,
+    pub calibration_note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -545,6 +645,11 @@ pub struct NextColourForecast {
     pub digit_performance: IndependentDigitMetrics,
     pub sequential_patterns: Option<SequentialPatternSummary>,
     pub reasoning_8q: Option<ResearchReasoning8Q>,
+    pub streak_intelligence: Option<StreakIntelligence>,
+    pub pattern_intelligence: Option<AlternatingPatternIntelligence>,
+    pub digit_leaders: Option<DigitRoleLeaders>,
+    pub round_decision: Option<RoundDecisionStatus>,
+    pub self_improvement: Option<SelfImprovementReport>,
     pub research_intelligence_state: String, // "VALIDATED_EXPERIMENTAL_MODEL", "RESEARCH_IN_PROGRESS", "NO_VALIDATED_PREDICTIVE_SIGNAL"
     pub status_badge_color: String, // "GREEN", "YELLOW", "GREY"
     pub status_explanation: String,
@@ -760,6 +865,10 @@ pub struct PredictionSnapshot {
     pub digit_brier_loss: Option<f64>,
     pub digit_log_loss: Option<f64>,
     pub evidence_window: Option<usize>,
+    pub streak_context: Option<String>,
+    pub detected_pattern: Option<String>,
+    pub research_status: Option<String>,
+    pub combined_outcome: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -795,6 +904,7 @@ pub struct CreatePositionSplitRequest {
     pub selected_digit: i32,
     pub colour_stake: Option<f64>,
     pub digit_stake: Option<f64>,
+    pub starting_bankroll: Option<f64>,
     pub colour_prob_entry: Option<f64>,
     pub digit_prob_entry: Option<f64>,
     pub model_version: Option<String>,

@@ -502,7 +502,7 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             {isArchiveFallback && (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs font-mono flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  LIVE BRIDGE PAUSED (&gt;35s since last live frame) — Displaying estimates computed from verified Historical Live Archive ({liveCount} rounds stored), not a live streaming round.
+                  LIVE BRIDGE PAUSED (last live frame {diagnostics ? `${diagnostics.observation_age_secs.toFixed(0)}s ago` : ">35s ago"}) — Displaying estimates computed from verified Historical Live Archive ({liveCount} rounds stored), not a live streaming round.
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/30">
                   HISTORICAL ARCHIVE MODE
@@ -510,12 +510,12 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
               </div>
             )}
 
-            <div className="p-6 sm:p-8 rounded-2xl bg-slate-950/80 border border-slate-800/90 shadow-inner">
+            <div className="p-6 sm:p-8 rounded-2xl bg-slate-950/80 border border-slate-800/90 shadow-inner space-y-5">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center divide-y md:divide-y-0 md:divide-x divide-slate-800/80">
                 {/* Primary Colour Estimate */}
                 <div className="text-center space-y-2">
                   <span className="text-xs uppercase tracking-widest font-mono text-slate-500 block font-semibold">
-                    ESTIMATED LEADING COLOUR
+                    ROUND DECISION — SELECTED COLOUR
                   </span>
                   <div className="flex items-center justify-center">
                     {forecast.leading_estimate === "RED" ? (
@@ -552,7 +552,7 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                 {/* Primary Exact Digit Estimate */}
                 <div className="text-center space-y-2 pt-4 md:pt-0 md:pl-6">
                   <span className="text-xs uppercase tracking-widest font-mono text-slate-500 block font-semibold">
-                    LEADING COMPATIBLE DIGIT ({forecast.leading_estimate})
+                    SELECTED COMPATIBLE DIGIT ({forecast.leading_estimate})
                   </span>
                   <div className="flex items-center justify-center space-x-4">
                     <span
@@ -579,6 +579,43 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                   </span>
                 </div>
               </div>
+
+              {/* Round Decision Paper Position & Research Status Bar */}
+              {forecast.round_decision && (
+                <div className="pt-4 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono">
+                  <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+                    <span className="text-[10px] text-slate-500 uppercase font-bold block">HYPOTHETICAL PAPER ALLOCATION</span>
+                    <span className="text-slate-100 font-bold block">
+                      ₹{forecast.round_decision.colour_allocation_inr} Colour + ₹{forecast.round_decision.digit_allocation_inr} Digit = ₹{forecast.round_decision.total_allocation_inr}
+                    </span>
+                    <span className="text-[10px] text-slate-400 block">Paper Bankroll Base: ₹{forecast.round_decision.starting_bankroll_inr}</span>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+                    <span className="text-[10px] text-slate-500 uppercase font-bold block">PATTERN RESEARCH STATUS</span>
+                    <span className="text-amber-300 font-bold block">{forecast.round_decision.pattern_status}</span>
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {forecast.round_decision.pattern_flags.map((flg) => (
+                        <span key={flg} className="text-[9px] px-1.5 py-0.2 rounded bg-slate-950 border border-slate-800 text-slate-300">
+                          {flg}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+                    <span className="text-[10px] text-slate-500 uppercase font-bold block">POSITION DECISION STATUS</span>
+                    <span className={`font-bold block ${
+                      forecast.round_decision.position_status === "PAPER_POSITION_AVAILABLE"
+                        ? "text-emerald-400"
+                        : "text-amber-300"
+                    }`}>
+                      {isArchiveFallback ? "DATA_STALE (ARCHIVE)" : forecast.round_decision.position_status}
+                    </span>
+                    <span className="text-[10px] text-slate-400 block line-clamp-2" title={forecast.round_decision.decision_note}>
+                      {forecast.round_decision.decision_note}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

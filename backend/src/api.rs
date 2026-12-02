@@ -362,14 +362,36 @@ pub async fn create_paper_bet_handler(
     }
 }
 
-// GET /api/position-splits (Section 8: ₹20 Colour + ₹10 Exact Digit Paper Simulator)
+// GET /api/position-splits (Section 8 & 11: ₹20 Colour + ₹10 Exact Digit Paper Tracker, default ₹300 bankroll)
 pub async fn get_position_splits_handler(State(state): State<AppState>) -> impl IntoResponse {
     match state.db.get_position_splits(100) {
         Ok(splits) => {
-            let mut peak = 10_000.0f64;
+            let mut peak = 300.0f64;
             let mut max_dd = 0.0f64;
+            let mut colour_only_pnl = 0.0f64;
+            let mut digit_only_pnl = 0.0f64;
+            let mut total_stake = 0.0f64;
+            let mut total_return = 0.0f64;
+            let mut wins_both = 0usize;
+            let mut wins_colour_only = 0usize;
+            let mut wins_digit_only = 0usize;
+
             for s in splits.iter().rev() {
                 if s.status == "SETTLED" {
+                    colour_only_pnl += s.colour_pnl;
+                    digit_only_pnl += s.digit_pnl;
+                    total_stake += s.colour_stake + s.digit_stake;
+                    total_return += (s.colour_stake + s.colour_pnl) + (s.digit_stake + s.digit_pnl);
+                    let c_w = s.colour_outcome == "WON";
+                    let d_w = s.digit_outcome == "WON";
+                    if c_w && d_w {
+                        wins_both += 1;
+                    } else if c_w {
+                        wins_colour_only += 1;
+                    } else if d_w {
+                        wins_digit_only += 1;
+                    }
+
                     if s.bankroll_after > peak {
                         peak = s.bankroll_after;
                     }
@@ -379,11 +401,27 @@ pub async fn get_position_splits_handler(State(state): State<AppState>) -> impl 
                     }
                 }
             }
+            let current_bankroll = splits
+                .iter()
+                .find(|s| s.status == "SETTLED")
+                .map(|s| s.bankroll_after)
+                .unwrap_or(300.0);
+
             (
                 StatusCode::OK,
                 Json(json!({
                     "position_splits": splits,
-                    "max_drawdown": max_dd
+                    "max_drawdown": max_dd,
+                    "starting_bankroll": 300.0,
+                    "current_bankroll": current_bankroll,
+                    "colour_only_pnl": colour_only_pnl,
+                    "digit_only_pnl": digit_only_pnl,
+                    "net_pnl": colour_only_pnl + digit_only_pnl,
+                    "total_stake": total_stake,
+                    "total_return": total_return,
+                    "wins_both": wins_both,
+                    "wins_colour_only": wins_colour_only,
+                    "wins_digit_only": wins_digit_only
                 })),
             )
                 .into_response()
@@ -433,11 +471,12 @@ pub async fn create_position_split_handler(
         .unwrap_or(9.0);
 
     let existing = state.db.get_position_splits(100).unwrap_or_default();
+    let default_bankroll = req.starting_bankroll.unwrap_or(300.0).clamp(50.0, 100_000.0);
     let prev_bankroll = existing
         .iter()
         .find(|s| s.status == "SETTLED")
         .map(|s| s.bankroll_after)
-        .unwrap_or(10_000.0);
+        .unwrap_or(default_bankroll);
     let now = chrono::Utc::now().timestamp_millis();
     let round_opt = state.db.get_round_by_id(&req.round_id).unwrap_or(None);
 

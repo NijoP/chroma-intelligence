@@ -12,7 +12,8 @@ const PREDICTION_SNAPSHOT_COLS: &str = "id, target_round_id, creation_ts, data_s
     actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
     error_diagnosis, evaluation_ts, created_at,
     predicted_digit, predicted_digit_prob, predicted_top3_digits_json,
-    digit_outcome, digit_brier_loss, digit_log_loss, evidence_window";
+    digit_outcome, digit_brier_loss, digit_log_loss, evidence_window,
+    streak_context, detected_pattern, research_status, combined_outcome";
 
 fn map_prediction_snapshot(row: &rusqlite::Row) -> Result<PredictionSnapshot> {
     Ok(PredictionSnapshot {
@@ -43,6 +44,10 @@ fn map_prediction_snapshot(row: &rusqlite::Row) -> Result<PredictionSnapshot> {
         digit_brier_loss: row.get(24)?,
         digit_log_loss: row.get(25)?,
         evidence_window: row.get::<_, Option<i64>>(26)?.map(|v| v.max(0) as usize),
+        streak_context: row.get(27)?,
+        detected_pattern: row.get(28)?,
+        research_status: row.get(29)?,
+        combined_outcome: row.get(30)?,
     })
 }
 
@@ -225,6 +230,20 @@ impl Database {
             let now = chrono::Utc::now().timestamp_millis();
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at, description) VALUES (6, ?1, 'Dual Colour+Digit Snapshot Fields & Position Split Simulator')",
+                params![now],
+            )?;
+        }
+
+        // Migration 7: Streak Context, Detected Pattern, Research Status & Combined Outcome
+        if !applied_versions.contains(&7) {
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN streak_context TEXT", []);
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN detected_pattern TEXT", []);
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN research_status TEXT", []);
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN combined_outcome TEXT", []);
+
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (7, ?1, 'Round Decision Pattern & Combined Outcome Columns')",
                 params![now],
             )?;
         }
@@ -796,8 +815,9 @@ impl Database {
                 actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
                 error_diagnosis, evaluation_ts, created_at,
                 predicted_digit, predicted_digit_prob, predicted_top3_digits_json,
-                digit_outcome, digit_brier_loss, digit_log_loss, evidence_window
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                digit_outcome, digit_brier_loss, digit_log_loss, evidence_window,
+                streak_context, detected_pattern, research_status, combined_outcome
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
             params![
                 snap.id,
                 snap.target_round_id,
@@ -826,6 +846,10 @@ impl Database {
                 snap.digit_brier_loss,
                 snap.digit_log_loss,
                 snap.evidence_window.map(|w| w as i64),
+                snap.streak_context,
+                snap.detected_pattern,
+                snap.research_status,
+                snap.combined_outcome,
             ],
         )?;
         Ok(())
@@ -917,6 +941,11 @@ impl Database {
         digit_brier: Option<f64>,
         digit_ll: Option<f64>,
     ) -> Result<bool> {
+        let combined = match (outcome, digit_outcome) {
+            ("CORRECT", Some("TOP1_HIT")) => Some("BOTH_CORRECT"),
+            ("CORRECT", _) | (_, Some("TOP1_HIT")) => Some("PARTIALLY_CORRECT"),
+            _ => Some("BOTH_INCORRECT"),
+        };
         let conn = self.conn.lock().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
         let updated = conn.execute(
@@ -931,9 +960,10 @@ impl Database {
                  evaluation_ts = ?7,
                  digit_outcome = ?8,
                  digit_brier_loss = ?9,
-                 digit_log_loss = ?10
-             WHERE target_round_id = ?11 AND status = 'PENDING'",
-            params![digit, color, outcome, brier, ll, diagnosis, now, digit_outcome, digit_brier, digit_ll, round_id],
+                 digit_log_loss = ?10,
+                 combined_outcome = ?11
+             WHERE target_round_id = ?12 AND status = 'PENDING'",
+            params![digit, color, outcome, brier, ll, diagnosis, now, digit_outcome, digit_brier, digit_ll, combined, round_id],
         )?;
         Ok(updated > 0)
     }
@@ -968,6 +998,11 @@ impl Database {
         digit_brier: Option<f64>,
         digit_ll: Option<f64>,
     ) -> Result<bool> {
+        let combined = match (outcome, digit_outcome) {
+            ("CORRECT", Some("TOP1_HIT")) => Some("BOTH_CORRECT"),
+            ("CORRECT", _) | (_, Some("TOP1_HIT")) => Some("PARTIALLY_CORRECT"),
+            _ => Some("BOTH_INCORRECT"),
+        };
         let conn = self.conn.lock().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
         let updated = conn.execute(
@@ -983,9 +1018,10 @@ impl Database {
                  evaluation_ts = ?8,
                  digit_outcome = ?9,
                  digit_brier_loss = ?10,
-                 digit_log_loss = ?11
-             WHERE id = ?12 AND status = 'PENDING'",
-            params![actual_round_id, digit, color, outcome, brier, ll, diagnosis, now, digit_outcome, digit_brier, digit_ll, snapshot_id],
+                 digit_log_loss = ?11,
+                 combined_outcome = ?12
+             WHERE id = ?13 AND status = 'PENDING'",
+            params![actual_round_id, digit, color, outcome, brier, ll, diagnosis, now, digit_outcome, digit_brier, digit_ll, combined, snapshot_id],
         )?;
         Ok(updated > 0)
     }
@@ -1081,7 +1117,7 @@ impl Database {
                 [],
                 |r| r.get(0),
             )
-            .unwrap_or(10_000.0);
+            .unwrap_or(300.0);
 
         let now = chrono::Utc::now().timestamp_millis();
         let mut running_bankroll = last_settled_bankroll;
@@ -1491,6 +1527,10 @@ mod tests {
             digit_brier_loss: None,
             digit_log_loss: None,
             evidence_window: Some(10),
+            streak_context: Some("GREEN x2".to_string()),
+            detected_pattern: Some("RG".to_string()),
+            research_status: Some("NO_VALIDATED_PREDICTIVE_SIGNAL".to_string()),
+            combined_outcome: None,
         };
 
         db.insert_prediction_snapshot(&snap).expect("Insert prediction snapshot failed");
