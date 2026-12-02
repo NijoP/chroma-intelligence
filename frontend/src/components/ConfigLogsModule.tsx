@@ -78,8 +78,8 @@ export const ConfigLogsModule: React.FC<ConfigProps> = ({ rounds }) => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs font-mono">
           <div className="bg-slate-950 p-3.5 rounded border border-slate-800">
             <span className="text-slate-500 text-[10px]">NETWORK BOUNDARY</span>
-            <div className="text-slate-200 font-bold mt-1">127.0.0.1 (Strict Loopback)</div>
-            <span className="text-[10px] text-emerald-400">Zero Remote Ports Open</span>
+            <div className="text-slate-200 font-bold mt-1">Self-Hosted LAN Server (0.0.0.0:3001)</div>
+            <span className="text-[10px] text-emerald-400">Accessible on Wi-Fi &amp; Tailscale</span>
           </div>
 
           <div className="bg-slate-950 p-3.5 rounded border border-slate-800">

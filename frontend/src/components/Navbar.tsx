@@ -75,7 +75,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="hidden md:flex items-center space-x-3 text-xs font-mono text-slate-400 bg-slate-900 px-3 py-1.5 rounded border border-slate-800">
               <div className="flex items-center space-x-1.5">
                 <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="text-slate-300">Localhost Isolation</span>
+                <span className="text-slate-300">
+                  {typeof window !== "undefined" &&
+                  window.location.hostname !== "localhost" &&
+                  window.location.hostname !== "127.0.0.1"
+                    ? `LAN Server (${window.location.hostname})`
+                    : "Laptop Server"}
+                </span>
               </div>
               <span className="text-slate-700">|</span>
               <div>

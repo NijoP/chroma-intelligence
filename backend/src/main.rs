@@ -62,8 +62,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = build_app(app_state);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], 3001));
-    println!("API & WebSocket Server bound to http://{}", addr);
+    let bind_addr = std::env::var("CHROMA_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3001".to_string());
+    let addr: SocketAddr = bind_addr
+        .parse()
+        .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 3001)));
+    println!("API, Dashboard & WebSocket Server bound to http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;

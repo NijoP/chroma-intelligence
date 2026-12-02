@@ -90,11 +90,7 @@ export const App: React.FC = () => {
 
     const connectWs = () => {
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const host =
-        window.location.port === "5173"
-          ? "127.0.0.1:3001"
-          : window.location.host;
-      const wsUrl = `${protocol}//${host}/ws`;
+      const wsUrl = `${protocol}//${window.location.host}/ws`;
 
       ws = new WebSocket(wsUrl);
       wsRef.current = ws;

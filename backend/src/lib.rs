@@ -9,11 +9,15 @@ pub mod round_state;
 pub mod stats;
 pub mod ws;
 
+use std::path::PathBuf;
 use axum::{
     routing::{get, post, put},
     Router,
 };
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::{
+    cors::{Any, CorsLayer},
+    services::{ServeDir, ServeFile},
+};
 
 use crate::{
     api::{
@@ -36,7 +40,7 @@ pub fn build_app(app_state: AppState) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
-    Router::new()
+    let router = Router::new()
         .route("/api/health", get(health_handler))
         .route("/api/round/state", get(get_round_state_handler))
         .route("/api/forecast/next", get(get_next_colour_forecast_handler))
@@ -62,5 +66,30 @@ pub fn build_app(app_state: AppState) -> Router {
         .route("/api/import/csv", post(import_csv_handler))
         .route("/ws", get(ws_handler))
         .layer(cors)
-        .with_state(app_state)
+        .with_state(app_state);
+
+    let dist_dir = resolve_frontend_dist_dir();
+    if let Some(dir) = dist_dir {
+        let index_file = dir.join("index.html");
+        let serve = ServeDir::new(&dir).not_found_service(ServeFile::new(index_file));
+        return router.fallback_service(serve);
+    }
+
+    router
+}
+
+fn resolve_frontend_dist_dir() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("CHROMA_FRONTEND_DIR") {
+        let p = PathBuf::from(custom);
+        if p.join("index.html").is_file() {
+            return Some(p);
+        }
+    }
+    let candidates = [
+        PathBuf::from("frontend/dist"),
+        PathBuf::from("../frontend/dist"),
+        PathBuf::from("chroma-intelligence/frontend/dist"),
+        PathBuf::from(r"C:\Users\HP\chroma-intelligence\frontend\dist"),
+    ];
+    candidates.into_iter().find(|p| p.join("index.html").is_file())
 }

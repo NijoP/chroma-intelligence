@@ -110,7 +110,14 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
   const redIndicator = forecast.color_indicators.find((c) => c.color === "RED");
   const greenIndicator = forecast.color_indicators.find((c) => c.color === "GREEN");
   const violetIndicator = forecast.color_indicators.find((c) => c.color === "VIOLET");
-  const isLocked = (roundState?.game_phase || phase) === "BETTING_LOCKED";
+  const currentPhase = roundState?.game_phase || phase;
+  const isLocked =
+    currentPhase === "BETTING_LOCKED" ||
+    currentPhase === "AWAITING_LIVE_SETTLEMENT" ||
+    currentPhase === "ROUND_SETTLED" ||
+    (roundState?.visible_countdown_seconds !== null &&
+      roundState?.visible_countdown_seconds !== undefined &&
+      roundState.visible_countdown_seconds <= 4);
   const isLiveConnected = (roundState?.source_connection_status === "OBSERVED_LIVE" || roundState?.source_provenance === "LIVE_WEB_OBSERVED") && !diagnostics?.is_feed_stale && roundState?.data_freshness !== "DISCONNECTED";
   const isSourceUnverified = roundState?.source_connection_status === "SOURCE_NOT_VERIFIED";
   const isNoLiveData = roundState?.source_connection_status === "NO_LIVE_DATA" || roundState?.data_freshness === "DISCONNECTED" || !roundState?.source_connection_status || roundState?.source_provenance === "AWAITING_LIVE_FEED" || forecast.data_source === "NO_LIVE_DATA";
