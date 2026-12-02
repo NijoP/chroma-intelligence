@@ -5,6 +5,7 @@ pub mod fairness;
 pub mod game_rules;
 pub mod intelligence_orchestrator;
 pub mod models;
+pub mod openrouter_service;
 pub mod round_state;
 pub mod stats;
 pub mod ws;
@@ -21,16 +22,17 @@ use tower_http::{
 
 use crate::{
     api::{
-        browser_sync_handler, compare_observer_handler, control_paper_simulator_handler,
-        create_paper_bet_handler, create_position_split_handler, create_round_handler,
-        get_advanced_models_handler, get_audit_handler, get_diagnostics_handler,
-        get_evidence_handler, get_game_profiles_handler, get_latest_prediction_handler,
-        get_models_handler, get_next_colour_forecast_handler, get_observation_status_handler,
-        get_paper_bets_handler, get_paper_simulator_handler, get_position_splits_handler,
-        get_predictions_handler, get_research_memory_handler, get_round_state_handler,
-        get_rounds_handler, get_stats_handler, health_handler, import_csv_handler,
-        import_json_handler, insert_evidence_handler, observe_round_handler,
-        update_round_handler, verify_fairness_handler, AppState,
+        browser_sync_handler, compare_observer_handler, control_openrouter_handler,
+        control_paper_simulator_handler, create_paper_bet_handler, create_position_split_handler,
+        create_round_handler, get_advanced_models_handler, get_audit_handler,
+        get_diagnostics_handler, get_evidence_handler, get_game_profiles_handler,
+        get_latest_prediction_handler, get_models_handler, get_next_colour_forecast_handler,
+        get_observation_status_handler, get_openrouter_dashboard_handler, get_paper_bets_handler,
+        get_paper_simulator_handler, get_position_splits_handler, get_predictions_handler,
+        get_research_memory_handler, get_round_state_handler, get_rounds_handler,
+        get_stats_handler, health_handler, import_csv_handler, import_json_handler,
+        insert_evidence_handler, observe_round_handler, update_round_handler,
+        verify_fairness_handler, AppState,
     },
     ws::ws_handler,
 };
@@ -65,6 +67,8 @@ pub fn build_app(app_state: AppState) -> Router {
         .route("/api/position-splits", get(get_position_splits_handler).post(create_position_split_handler))
         .route("/api/paper-simulator", get(get_paper_simulator_handler))
         .route("/api/paper-simulator/control", post(control_paper_simulator_handler))
+        .route("/api/openrouter/dashboard", get(get_openrouter_dashboard_handler))
+        .route("/api/openrouter/control", post(control_openrouter_handler))
         .route("/api/game-profiles", get(get_game_profiles_handler))
         .route("/api/import/json", post(import_json_handler))
         .route("/api/import/csv", post(import_csv_handler))

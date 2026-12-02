@@ -833,6 +833,7 @@ export type ModuleTab =
   | "rea"
   | "integrity"
   | "memory"
+  | "openrouter"
   | "diagnostics"
   | "config";
 
@@ -1002,4 +1003,131 @@ export interface BrowserSyncRequest {
   color?: string;
   raw_data?: any;
   client_ts?: number;
+}
+
+export interface AiModelRegistryRow {
+  id: string;
+  provider: string;
+  model_id: string;
+  display_name: string;
+  agent_assignment: string[];
+  enabled: boolean;
+  last_successful_request: number | null;
+  latency_ms: number | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  error_count: number;
+  rate_limit_status: string;
+  config_version: string;
+}
+
+export interface LearningSessionRecord {
+  id: string;
+  operating_mode: string;
+  status: string;
+  started_at: number;
+  target_duration_secs: number;
+  elapsed_secs: number;
+  remaining_secs: number;
+  completed_at: number | null;
+  starting_obs_count: number;
+  new_obs_count: number;
+  new_obs_ids: string[];
+  data_interruptions: number;
+  agents_completed: string[];
+  unresolved_hypotheses: string[];
+  learning_report_summary: string | null;
+}
+
+export interface OpenRouterResearchMemoryRow {
+  id: number;
+  session_id: string;
+  target_round_id: string;
+  snapshot_version: string;
+  agent_role: string;
+  findings: string[];
+  hypotheses: string[];
+  rejected_hypotheses: string[];
+  evidence_refs: string[];
+  alternative_explanations: string[];
+  recommended_tests: string[];
+  validation_verdict: string;
+  limitations: string[];
+  created_at: number;
+}
+
+export interface AiValidationRecord {
+  id: number;
+  snapshot_id: string;
+  target_round_id: string;
+  input_snapshot_version: string;
+  model_id: string;
+  primary_verdict: string;
+  primary_findings: string[];
+  challenger_verdict: string | null;
+  challenger_findings: string[];
+  final_verdict: string;
+  disagreement_with_rust: boolean;
+  role_separated_notice: string;
+  latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  created_at: number;
+}
+
+export interface SelfHealingIssueRecord {
+  id: number;
+  issue_type: string;
+  severity: string;
+  details: string;
+  investigation_summary: string | null;
+  candidate_fix: string | null;
+  verification_status: string;
+  resolved: boolean;
+  created_at: number;
+}
+
+export interface AgentStatusSummary {
+  role: string;
+  label: string;
+  active: boolean;
+  last_completed_at: number | null;
+  last_verdict: string | null;
+  total_runs: number;
+}
+
+export interface OpenRouterUsageMetrics {
+  provider_status: string;
+  gateway_reachable: boolean;
+  api_key_configured: boolean;
+  model_id: string;
+  circuit_state: string;
+  requests_last_hour: number;
+  max_requests_per_hour: number;
+  total_requests: number;
+  successful_requests: number;
+  failed_requests: number;
+  rate_limit_responses: number;
+  average_latency_ms: number;
+  last_successful_call: number | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+}
+
+export interface OpenRouterDashboard {
+  operating_mode: string;
+  prerequisites_met: boolean;
+  prerequisite_notes: string[];
+  usage: OpenRouterUsageMetrics;
+  registry: AiModelRegistryRow[];
+  learning_session: LearningSessionRecord | null;
+  agent_statuses: AgentStatusSummary[];
+  recent_validations: AiValidationRecord[];
+  research_memory: OpenRouterResearchMemoryRow[];
+  self_healing_issues: SelfHealingIssueRecord[];
 }

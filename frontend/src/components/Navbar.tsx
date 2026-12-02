@@ -2,6 +2,7 @@ import React from "react";
 import {
   Activity,
   BarChart3,
+  Bot,
   Brain,
   Database,
   Eye,
@@ -38,6 +39,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: "live", label: "Live Monitor", icon: <Radio className="w-4 h-4" />, letter: "B" },
     { id: "forecast", label: "Next Colour Intelligence", icon: <Sparkles className="w-4 h-4 text-emerald-400" />, letter: "NC" },
     { id: "memory", label: "Intelligence Memory", icon: <Brain className="w-4 h-4 text-purple-400" />, letter: "M" },
+    { id: "openrouter", label: "OpenRouter AI Centre", icon: <Bot className="w-4 h-4 text-cyan-300" />, letter: "AI" },
     { id: "diagnostics", label: "Diagnostics & Bridge", icon: <Activity className="w-4 h-4 text-cyan-400" />, letter: "DG" },
     { id: "history", label: "Historical Records", icon: <History className="w-4 h-4" />, letter: "C" },
     { id: "stats", label: "Statistical Analytics", icon: <BarChart3 className="w-4 h-4" />, letter: "D" },

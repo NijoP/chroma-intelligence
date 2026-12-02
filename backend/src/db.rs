@@ -309,6 +309,116 @@ impl Database {
             )?;
         }
 
+        // Migration 9: OpenRouter Multi-Agent Intelligence, 20-Min Learning & Self-Healing Tables
+        if !applied_versions.contains(&9) {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS ai_model_registry (
+                    id TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    agent_assignment_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_successful_request INTEGER,
+                    latency_ms INTEGER,
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    error_count INTEGER NOT NULL DEFAULT 0,
+                    rate_limit_status TEXT NOT NULL DEFAULT 'OK',
+                    config_version TEXT NOT NULL DEFAULT '1.0.0'
+                );
+
+                CREATE TABLE IF NOT EXISTS openrouter_learning_sessions (
+                    id TEXT PRIMARY KEY,
+                    operating_mode TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    started_at INTEGER NOT NULL,
+                    target_duration_secs INTEGER NOT NULL DEFAULT 1200,
+                    completed_at INTEGER,
+                    starting_obs_count INTEGER NOT NULL DEFAULT 0,
+                    new_obs_count INTEGER NOT NULL DEFAULT 0,
+                    new_obs_ids_json TEXT NOT NULL DEFAULT '[]',
+                    data_interruptions INTEGER NOT NULL DEFAULT 0,
+                    agents_completed_json TEXT NOT NULL DEFAULT '[]',
+                    unresolved_hypotheses_json TEXT NOT NULL DEFAULT '[]',
+                    learning_report_summary TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS openrouter_research_memory (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    target_round_id TEXT NOT NULL,
+                    snapshot_version TEXT NOT NULL,
+                    agent_role TEXT NOT NULL,
+                    findings_json TEXT NOT NULL,
+                    hypotheses_json TEXT NOT NULL,
+                    rejected_hypotheses_json TEXT NOT NULL,
+                    evidence_refs_json TEXT NOT NULL,
+                    alternative_explanations_json TEXT NOT NULL,
+                    recommended_tests_json TEXT NOT NULL,
+                    validation_verdict TEXT NOT NULL,
+                    limitations_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS openrouter_ai_validations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    snapshot_id TEXT NOT NULL UNIQUE,
+                    target_round_id TEXT NOT NULL,
+                    input_snapshot_version TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    primary_verdict TEXT NOT NULL,
+                    primary_findings_json TEXT NOT NULL,
+                    challenger_verdict TEXT,
+                    challenger_findings_json TEXT NOT NULL DEFAULT '[]',
+                    final_verdict TEXT NOT NULL,
+                    disagreement_with_rust INTEGER NOT NULL DEFAULT 0,
+                    role_separated_notice TEXT NOT NULL,
+                    latency_ms INTEGER NOT NULL DEFAULT 0,
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS openrouter_self_healing_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    issue_type TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    details TEXT NOT NULL,
+                    investigation_summary TEXT,
+                    candidate_fix TEXT,
+                    verification_status TEXT NOT NULL DEFAULT 'OPEN',
+                    resolved INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );"
+            )?;
+
+            let default_agents = serde_json::json!([
+                "OBSERVATION_INTELLIGENCE",
+                "PATTERN_RESEARCH",
+                "MATHEMATICAL_CHALLENGER",
+                "PERFORMANCE_AUDITOR",
+                "INTELLIGENCE_COORDINATOR"
+            ]).to_string();
+            conn.execute(
+                "INSERT OR IGNORE INTO ai_model_registry (
+                    id, provider, model_id, display_name, agent_assignment_json,
+                    enabled, rate_limit_status, config_version
+                 ) VALUES ('ernie-5.5-primary', 'OpenRouter', 'baidu/ernie-5.5-flash-preview:free',
+                           'Baidu ERNIE 5.5 Flash Preview (Free)', ?1, 1, 'OK', '1.0.0')",
+                params![default_agents],
+            )?;
+
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (9, ?1, 'OpenRouter Multi-Agent Intelligence, 20-Min Learning & Self-Healing Tables')",
+                params![now],
+            )?;
+        }
+
         Ok(())
     }
 
@@ -2134,6 +2244,416 @@ impl Database {
         self.insert_evidence(&ev)?;
 
         Ok(())
+    }
+
+    // ==========================================
+    // OpenRouter Multi-Agent Intelligence & 20-Min Learning CRUD
+    // ==========================================
+
+    pub fn get_ai_model_registry(&self) -> Result<Vec<crate::models::AiModelRegistryRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, provider, model_id, display_name, agent_assignment_json,
+                    enabled, last_successful_request, latency_ms,
+                    prompt_tokens, completion_tokens, reasoning_tokens, total_tokens,
+                    error_count, rate_limit_status, config_version
+             FROM ai_model_registry
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let agents_json: String = r.get(4)?;
+            let agents: Vec<String> = serde_json::from_str(&agents_json).unwrap_or_default();
+            let enabled_i: i64 = r.get(5)?;
+            Ok(crate::models::AiModelRegistryRow {
+                id: r.get(0)?,
+                provider: r.get(1)?,
+                model_id: r.get(2)?,
+                display_name: r.get(3)?,
+                agent_assignment: agents,
+                enabled: enabled_i != 0,
+                last_successful_request: r.get(6)?,
+                latency_ms: r.get(7)?,
+                prompt_tokens: r.get(8)?,
+                completion_tokens: r.get(9)?,
+                reasoning_tokens: r.get(10)?,
+                total_tokens: r.get(11)?,
+                error_count: r.get(12)?,
+                rate_limit_status: r.get(13)?,
+                config_version: r.get(14)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn update_ai_model_metrics(
+        &self,
+        model_id: &str,
+        ok: bool,
+        latency_ms: i64,
+        prompt_tokens: i64,
+        completion_tokens: i64,
+        reasoning_tokens: i64,
+        rate_limit_status: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let total = prompt_tokens + completion_tokens;
+        if ok {
+            conn.execute(
+                "UPDATE ai_model_registry
+                 SET last_successful_request = ?1,
+                     latency_ms = ?2,
+                     prompt_tokens = prompt_tokens + ?3,
+                     completion_tokens = completion_tokens + ?4,
+                     reasoning_tokens = reasoning_tokens + ?5,
+                     total_tokens = total_tokens + ?6,
+                     rate_limit_status = ?7,
+                     enabled = 1
+                 WHERE model_id = ?8",
+                params![now, latency_ms, prompt_tokens, completion_tokens, reasoning_tokens, total, rate_limit_status, model_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE ai_model_registry
+                 SET error_count = error_count + 1,
+                     rate_limit_status = ?1
+                 WHERE model_id = ?2",
+                params![rate_limit_status, model_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn get_latest_learning_session(&self) -> Result<Option<crate::models::LearningSessionRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let row = conn
+            .query_row(
+                "SELECT id, operating_mode, status, started_at, target_duration_secs, completed_at,
+                        starting_obs_count, new_obs_count, new_obs_ids_json, data_interruptions,
+                        agents_completed_json, unresolved_hypotheses_json, learning_report_summary
+                 FROM openrouter_learning_sessions
+                 ORDER BY started_at DESC
+                 LIMIT 1",
+                [],
+                |r| {
+                    let started_at: i64 = r.get(3)?;
+                    let target_secs: i64 = r.get(4)?;
+                    let completed_at: Option<i64> = r.get(5)?;
+                    let end_ref = completed_at.unwrap_or(now);
+                    let elapsed = ((end_ref - started_at) / 1000).max(0);
+                    let remaining = (target_secs - elapsed).max(0);
+                    let ids_json: String = r.get(8)?;
+                    let agents_json: String = r.get(10)?;
+                    let hyp_json: String = r.get(11)?;
+                    Ok(crate::models::LearningSessionRecord {
+                        id: r.get(0)?,
+                        operating_mode: r.get(1)?,
+                        status: r.get(2)?,
+                        started_at,
+                        target_duration_secs: target_secs,
+                        elapsed_secs: elapsed,
+                        remaining_secs: remaining,
+                        completed_at,
+                        starting_obs_count: r.get::<_, i64>(6)? as usize,
+                        new_obs_count: r.get::<_, i64>(7)? as usize,
+                        new_obs_ids: serde_json::from_str(&ids_json).unwrap_or_default(),
+                        data_interruptions: r.get(9)?,
+                        agents_completed: serde_json::from_str(&agents_json).unwrap_or_default(),
+                        unresolved_hypotheses: serde_json::from_str(&hyp_json).unwrap_or_default(),
+                        learning_report_summary: r.get(12)?,
+                    })
+                },
+            )
+            .ok();
+        Ok(row)
+    }
+
+    pub fn start_learning_session(
+        &self,
+        starting_obs_count: usize,
+        target_duration_secs: i64,
+    ) -> Result<crate::models::LearningSessionRecord> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "UPDATE openrouter_learning_sessions SET status = 'COMPLETED', completed_at = COALESCE(completed_at, ?1) WHERE status = 'ACTIVE'",
+            params![now],
+        )?;
+        let id = format!("LEARN_{}", now);
+        let target = target_duration_secs.max(1);
+        conn.execute(
+            "INSERT INTO openrouter_learning_sessions (
+                id, operating_mode, status, started_at, target_duration_secs,
+                starting_obs_count, new_obs_count, new_obs_ids_json,
+                data_interruptions, agents_completed_json, unresolved_hypotheses_json
+             ) VALUES (?1, 'OPENROUTER_LEARNING_PHASE', 'ACTIVE', ?2, ?3, ?4, 0, '[]', 0, '[]', '[]')",
+            params![id, now, target, starting_obs_count as i64],
+        )?;
+        drop(conn);
+        Ok(self.get_latest_learning_session()?.unwrap())
+    }
+
+    pub fn record_learning_observation(&self, round_id: &str, agent_role: Option<&str>) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT id, new_obs_ids_json, agents_completed_json
+                 FROM openrouter_learning_sessions
+                 WHERE status = 'ACTIVE' AND operating_mode = 'OPENROUTER_LEARNING_PHASE'
+                 ORDER BY started_at DESC
+                 LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+
+        if let Some((sess_id, ids_json, agents_json)) = row {
+            let mut ids: Vec<String> = serde_json::from_str(&ids_json).unwrap_or_default();
+            if !ids.iter().any(|x| x == round_id) {
+                ids.push(round_id.to_string());
+            }
+            let mut agents: Vec<String> = serde_json::from_str(&agents_json).unwrap_or_default();
+            if let Some(role) = agent_role {
+                if !agents.iter().any(|x| x == role) {
+                    agents.push(role.to_string());
+                }
+            }
+            conn.execute(
+                "UPDATE openrouter_learning_sessions
+                 SET new_obs_count = ?1,
+                     new_obs_ids_json = ?2,
+                     agents_completed_json = ?3
+                 WHERE id = ?4",
+                params![
+                    ids.len() as i64,
+                    serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string()),
+                    serde_json::to_string(&agents).unwrap_or_else(|_| "[]".to_string()),
+                    sess_id
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn complete_learning_session(&self, summary: &str, force: bool) -> Result<Option<crate::models::LearningSessionRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let row: Option<(String, i64, i64)> = conn
+            .query_row(
+                "SELECT id, started_at, target_duration_secs
+                 FROM openrouter_learning_sessions
+                 WHERE status = 'ACTIVE' AND operating_mode = 'OPENROUTER_LEARNING_PHASE'
+                 ORDER BY started_at DESC
+                 LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+
+        if let Some((id, started_at, target_secs)) = row {
+            let elapsed = ((now - started_at) / 1000).max(0);
+            if force || elapsed >= target_secs {
+                conn.execute(
+                    "UPDATE openrouter_learning_sessions
+                     SET operating_mode = 'OPENROUTER_CONTINUOUS_PREDICTION_MODE',
+                         status = 'COMPLETED',
+                         completed_at = ?1,
+                         learning_report_summary = ?2
+                     WHERE id = ?3",
+                    params![now, summary, id],
+                )?;
+            }
+        }
+        drop(conn);
+        self.get_latest_learning_session()
+    }
+
+    pub fn insert_openrouter_research_memory(&self, row: &crate::models::OpenRouterResearchMemoryRow) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO openrouter_research_memory (
+                session_id, target_round_id, snapshot_version, agent_role,
+                findings_json, hypotheses_json, rejected_hypotheses_json,
+                evidence_refs_json, alternative_explanations_json,
+                recommended_tests_json, validation_verdict, limitations_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                row.session_id,
+                row.target_round_id,
+                row.snapshot_version,
+                row.agent_role,
+                serde_json::to_string(&row.findings).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&row.hypotheses).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&row.rejected_hypotheses).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&row.evidence_refs).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&row.alternative_explanations).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&row.recommended_tests).unwrap_or_else(|_| "[]".to_string()),
+                row.validation_verdict,
+                serde_json::to_string(&row.limitations).unwrap_or_else(|_| "[]".to_string()),
+                row.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_openrouter_research_memory(&self, limit: usize) -> Result<Vec<crate::models::OpenRouterResearchMemoryRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, target_round_id, snapshot_version, agent_role,
+                    findings_json, hypotheses_json, rejected_hypotheses_json,
+                    evidence_refs_json, alternative_explanations_json,
+                    recommended_tests_json, validation_verdict, limitations_json, created_at
+             FROM openrouter_research_memory
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(crate::models::OpenRouterResearchMemoryRow {
+                id: r.get(0)?,
+                session_id: r.get(1)?,
+                target_round_id: r.get(2)?,
+                snapshot_version: r.get(3)?,
+                agent_role: r.get(4)?,
+                findings: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+                hypotheses: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                rejected_hypotheses: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
+                evidence_refs: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
+                alternative_explanations: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
+                recommended_tests: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
+                validation_verdict: r.get(11)?,
+                limitations: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
+                created_at: r.get(13)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn upsert_ai_validation_record(&self, rec: &crate::models::AiValidationRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO openrouter_ai_validations (
+                snapshot_id, target_round_id, input_snapshot_version, model_id,
+                primary_verdict, primary_findings_json, challenger_verdict, challenger_findings_json,
+                final_verdict, disagreement_with_rust, role_separated_notice,
+                latency_ms, prompt_tokens, completion_tokens, reasoning_tokens, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT(snapshot_id) DO UPDATE SET
+                challenger_verdict = COALESCE(excluded.challenger_verdict, openrouter_ai_validations.challenger_verdict),
+                challenger_findings_json = CASE WHEN excluded.challenger_findings_json != '[]' THEN excluded.challenger_findings_json ELSE openrouter_ai_validations.challenger_findings_json END,
+                final_verdict = excluded.final_verdict,
+                disagreement_with_rust = excluded.disagreement_with_rust,
+                latency_ms = openrouter_ai_validations.latency_ms + excluded.latency_ms,
+                prompt_tokens = openrouter_ai_validations.prompt_tokens + excluded.prompt_tokens,
+                completion_tokens = openrouter_ai_validations.completion_tokens + excluded.completion_tokens,
+                reasoning_tokens = openrouter_ai_validations.reasoning_tokens + excluded.reasoning_tokens",
+            params![
+                rec.snapshot_id,
+                rec.target_round_id,
+                rec.input_snapshot_version,
+                rec.model_id,
+                rec.primary_verdict,
+                serde_json::to_string(&rec.primary_findings).unwrap_or_else(|_| "[]".to_string()),
+                rec.challenger_verdict,
+                serde_json::to_string(&rec.challenger_findings).unwrap_or_else(|_| "[]".to_string()),
+                rec.final_verdict,
+                if rec.disagreement_with_rust { 1_i64 } else { 0_i64 },
+                rec.role_separated_notice,
+                rec.latency_ms,
+                rec.prompt_tokens,
+                rec.completion_tokens,
+                rec.reasoning_tokens,
+                rec.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_recent_ai_validations(&self, limit: usize) -> Result<Vec<crate::models::AiValidationRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, snapshot_id, target_round_id, input_snapshot_version, model_id,
+                    primary_verdict, primary_findings_json, challenger_verdict, challenger_findings_json,
+                    final_verdict, disagreement_with_rust, role_separated_notice,
+                    latency_ms, prompt_tokens, completion_tokens, reasoning_tokens, created_at
+             FROM openrouter_ai_validations
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(crate::models::AiValidationRecord {
+                id: r.get(0)?,
+                snapshot_id: r.get(1)?,
+                target_round_id: r.get(2)?,
+                input_snapshot_version: r.get(3)?,
+                model_id: r.get(4)?,
+                primary_verdict: r.get(5)?,
+                primary_findings: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                challenger_verdict: r.get(7)?,
+                challenger_findings: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
+                final_verdict: r.get(9)?,
+                disagreement_with_rust: r.get::<_, i64>(10)? != 0,
+                role_separated_notice: r.get(11)?,
+                latency_ms: r.get(12)?,
+                prompt_tokens: r.get(13)?,
+                completion_tokens: r.get(14)?,
+                reasoning_tokens: r.get(15)?,
+                created_at: r.get(16)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn log_self_healing_issue(
+        &self,
+        issue_type: &str,
+        severity: &str,
+        details: &str,
+        investigation_summary: Option<&str>,
+        candidate_fix: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        // Avoid spamming identical open issues within 60 seconds
+        let recent_dup: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM openrouter_self_healing_log WHERE issue_type = ?1 AND resolved = 0 AND created_at >= ?2)",
+            params![issue_type, now - 60_000],
+            |r| r.get(0),
+        )?;
+        if recent_dup {
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO openrouter_self_healing_log (
+                issue_type, severity, details, investigation_summary, candidate_fix, verification_status, resolved, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 'LOGGED', 0, ?6)",
+            params![issue_type, severity, details, investigation_summary, candidate_fix, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_self_healing_issues(&self, limit: usize) -> Result<Vec<crate::models::SelfHealingIssueRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, issue_type, severity, details, investigation_summary, candidate_fix, verification_status, resolved, created_at
+             FROM openrouter_self_healing_log
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(crate::models::SelfHealingIssueRecord {
+                id: r.get(0)?,
+                issue_type: r.get(1)?,
+                severity: r.get(2)?,
+                details: r.get(3)?,
+                investigation_summary: r.get(4)?,
+                candidate_fix: r.get(5)?,
+                verification_status: r.get(6)?,
+                resolved: r.get::<_, i64>(7)? != 0,
+                created_at: r.get(8)?,
+            })
+        })?;
+        rows.collect()
     }
 }
 

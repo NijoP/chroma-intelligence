@@ -1,0 +1,21 @@
+{
+  "name": "chroma-openrouter-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Private loopback-only OpenRouter ERNIE 5.5 AI gateway for CHROMA INTELLIGENCE",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "dev": "tsx src/server.ts",
+    "test": "node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "@openrouter/sdk": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

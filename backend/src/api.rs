@@ -1156,3 +1156,65 @@ pub async fn control_paper_simulator_handler(
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
+
+// GET /api/openrouter/dashboard
+pub async fn get_openrouter_dashboard_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let mut rs = state.round_state.get_state();
+    if let Ok(total) = state.db.get_total_rounds_count() {
+        rs.verified_observation_count = total;
+    }
+    let bridge = crate::openrouter_service::OpenRouterBridge::from_env();
+    let dash = bridge.build_dashboard(&state.db, &rs).await;
+    (StatusCode::OK, Json(dash)).into_response()
+}
+
+// POST /api/openrouter/control
+pub async fn control_openrouter_handler(
+    State(state): State<AppState>,
+    Json(req): Json<crate::models::OpenRouterControlRequest>,
+) -> impl IntoResponse {
+    let mut rs = state.round_state.get_state();
+    if let Ok(total) = state.db.get_total_rounds_count() {
+        rs.verified_observation_count = total;
+    }
+    let bridge = crate::openrouter_service::OpenRouterBridge::from_env();
+
+    match req.action.to_uppercase().as_str() {
+        "START_LEARNING" | "RESET_LEARNING" => {
+            let dur = req.target_duration_secs.unwrap_or(bridge.learning_duration_secs);
+            let _ = state.db.start_learning_session(rs.verified_observation_count, dur);
+        }
+        "COMPLETE_LEARNING" => {
+            let _ = state.db.complete_learning_session(
+                "Learning phase finalized via operator/control trigger.",
+                true,
+            );
+        }
+        "TRIGGER_RESEARCH" => {
+            if let Ok(Some(snap)) = state.db.get_latest_prediction_snapshot() {
+                let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
+                    &state.db,
+                    Some(&snap.target_round_id),
+                    rs.visible_countdown_seconds,
+                    &rs.game_phase,
+                );
+                let recent_ids: Vec<String> = state
+                    .db
+                    .get_rounds(50, 0, false)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| r.round_id)
+                    .collect();
+                bridge
+                    .validate_frozen_forecast(&state.db, &snap, &forecast, recent_ids)
+                    .await;
+            }
+        }
+        _ => {}
+    }
+
+    let dash = bridge.build_dashboard(&state.db, &rs).await;
+    (StatusCode::OK, Json(dash)).into_response()
+}

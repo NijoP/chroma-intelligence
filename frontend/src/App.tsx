@@ -8,6 +8,7 @@ import { LiveMonitorModule } from "./components/LiveMonitorModule";
 import { ModelResearchModule } from "./components/ModelResearchModule";
 import { Navbar } from "./components/Navbar";
 import { NextColourModule } from "./components/NextColourModule";
+import { OpenRouterIntelligenceCentre } from "./components/OpenRouterIntelligenceCentre";
 import { OverviewModule } from "./components/OverviewModule";
 import { ReaExplorerModule } from "./components/ReaExplorerModule";
 import { StatisticalModule } from "./components/StatisticalModule";
@@ -201,6 +202,8 @@ const AppShell: React.FC = () => {
         )}
 
         {activeTab === "memory" && <IntelligenceMemoryModule />}
+
+        {activeTab === "openrouter" && <OpenRouterIntelligenceCentre />}
 
         {activeTab === "diagnostics" && <SystemDiagnosticsModule roundState={roundState} />}
 

@@ -19,6 +19,7 @@ chroma.db
 # Environment & Credentials
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *.cert

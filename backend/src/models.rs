@@ -1287,3 +1287,148 @@ pub struct CompareObserverRequest {
     pub desktop_countdown: Option<i32>,
     pub observed_result: Option<String>,
 }
+
+// ==========================================
+// OpenRouter Multi-Agent Intelligence & 20-Min Learning Layer
+// ==========================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiModelRegistryRow {
+    pub id: String,
+    pub provider: String,
+    pub model_id: String,
+    pub display_name: String,
+    pub agent_assignment: Vec<String>,
+    pub enabled: bool,
+    pub last_successful_request: Option<i64>,
+    pub latency_ms: Option<i64>,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub total_tokens: i64,
+    pub error_count: i64,
+    pub rate_limit_status: String,
+    pub config_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LearningSessionRecord {
+    pub id: String,
+    pub operating_mode: String, // "AWAITING_PREREQUISITES" | "OPENROUTER_LEARNING_PHASE" | "OPENROUTER_CONTINUOUS_PREDICTION_MODE"
+    pub status: String,         // "ACTIVE" | "COMPLETED" | "PAUSED"
+    pub started_at: i64,
+    pub target_duration_secs: i64,
+    pub elapsed_secs: i64,
+    pub remaining_secs: i64,
+    pub completed_at: Option<i64>,
+    pub starting_obs_count: usize,
+    pub new_obs_count: usize,
+    pub new_obs_ids: Vec<String>,
+    pub data_interruptions: i64,
+    pub agents_completed: Vec<String>,
+    pub unresolved_hypotheses: Vec<String>,
+    pub learning_report_summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenRouterResearchMemoryRow {
+    pub id: i64,
+    pub session_id: String,
+    pub target_round_id: String,
+    pub snapshot_version: String,
+    pub agent_role: String,
+    pub findings: Vec<String>,
+    pub hypotheses: Vec<String>,
+    pub rejected_hypotheses: Vec<String>,
+    pub evidence_refs: Vec<String>,
+    pub alternative_explanations: Vec<String>,
+    pub recommended_tests: Vec<String>,
+    pub validation_verdict: String,
+    pub limitations: Vec<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiValidationRecord {
+    pub id: i64,
+    pub snapshot_id: String,
+    pub target_round_id: String,
+    pub input_snapshot_version: String,
+    pub model_id: String,
+    pub primary_verdict: String,
+    pub primary_findings: Vec<String>,
+    pub challenger_verdict: Option<String>,
+    pub challenger_findings: Vec<String>,
+    pub final_verdict: String,
+    pub disagreement_with_rust: bool,
+    pub role_separated_notice: String,
+    pub latency_ms: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfHealingIssueRecord {
+    pub id: i64,
+    pub issue_type: String,
+    pub severity: String,
+    pub details: String,
+    pub investigation_summary: Option<String>,
+    pub candidate_fix: Option<String>,
+    pub verification_status: String,
+    pub resolved: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentStatusSummary {
+    pub role: String,
+    pub label: String,
+    pub active: bool,
+    pub last_completed_at: Option<i64>,
+    pub last_verdict: Option<String>,
+    pub total_runs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenRouterUsageMetrics {
+    pub provider_status: String, // "CONNECTED" | "DISCONNECTED" | "RATE_LIMITED" | "AUTH_ERROR" | "GATEWAY_UNAVAILABLE"
+    pub gateway_reachable: bool,
+    pub api_key_configured: bool,
+    pub model_id: String,
+    pub circuit_state: String,
+    pub requests_last_hour: i64,
+    pub max_requests_per_hour: i64,
+    pub total_requests: i64,
+    pub successful_requests: i64,
+    pub failed_requests: i64,
+    pub rate_limit_responses: i64,
+    pub average_latency_ms: i64,
+    pub last_successful_call: Option<i64>,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub total_tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenRouterDashboard {
+    pub operating_mode: String,
+    pub prerequisites_met: bool,
+    pub prerequisite_notes: Vec<String>,
+    pub usage: OpenRouterUsageMetrics,
+    pub registry: Vec<AiModelRegistryRow>,
+    pub learning_session: Option<LearningSessionRecord>,
+    pub agent_statuses: Vec<AgentStatusSummary>,
+    pub recent_validations: Vec<AiValidationRecord>,
+    pub research_memory: Vec<OpenRouterResearchMemoryRow>,
+    pub self_healing_issues: Vec<SelfHealingIssueRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenRouterControlRequest {
+    pub action: String, // "START_LEARNING" | "COMPLETE_LEARNING" | "RESET_LEARNING" | "TRIGGER_RESEARCH" | "CHECK_HEALTH"
+    pub target_duration_secs: Option<i64>,
+}
