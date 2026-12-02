@@ -13,6 +13,29 @@ use crate::{
 /// cognitive bias detection, and evidence explanations into a single unified forecast.
 pub struct IntelligenceOrchestrator;
 
+fn apply_frozen_snapshot_to_forecast(
+    forecast: &mut NextColourForecast,
+    snap: PredictionSnapshot,
+) {
+    forecast.immutable_snapshot_token = snap.id;
+    forecast.selected_model_name = snap.model_version;
+    if let Ok(ind) = serde_json::from_str::<Vec<crate::models::ColorIndicatorProb>>(&snap.color_indicators_json) {
+        if !ind.is_empty() {
+            forecast.color_indicators = ind;
+        }
+    }
+    if snap.leading_color == "RED" || snap.leading_color == "GREEN" {
+        forecast.leading_estimate = snap.leading_color;
+        forecast.leading_estimate_prob = snap.leading_prob;
+    }
+    if let Some(pd) = snap.predicted_digit {
+        forecast.leading_digit = pd;
+    }
+    if let Some(pdp) = snap.predicted_digit_prob {
+        forecast.leading_digit_prob = pdp;
+    }
+}
+
 impl IntelligenceOrchestrator {
     /// Generate an authoritative, evidence-driven next colour forecast
     /// Strictly guarantees invariant: target_round_id == active_betting_round_id
@@ -31,21 +54,17 @@ impl IntelligenceOrchestrator {
             phase,
         );
 
-        // 2. Perform walk-forward model optimization audit
+        // 2. Perform walk-forward model optimization audit & evaluate genuine Colour OOS skill
         let advanced = compute_advanced_optimization(rounds, active_betting_round_id);
         let top_model = advanced.models_ranked.first();
 
-        // 3. Evaluate Genuine Walk-Forward Statistical Validity (True Paired DM p-value & OOS BSS):
-        // Always retain empirical RED/GREEN directional pick on non-empty live streams, while
-        // flagging `baseline_retained = true` whenever OOS improvement fails statistical validation (BSS <= 0 or DM p >= 0.05).
-        let is_model_degraded = match top_model {
-            Some(m) => {
-                m.brier_skill_score <= 0.0
-                    || m.statistical_significance_p >= 0.05
-                    || m.status == "DEGRADED"
-            }
-            None => true,
-        };
+        // 3. Evaluate Genuine Walk-Forward Statistical Validity (True Paired DM p-value & OOS BSS)
+        // Strictly align model name & validation state with the Adaptive Colour Research Engine
+        // that actually computed prob_red, prob_green, and leading_estimate!
+        let cp_bss = forecast.colour_performance.brier_skill_score;
+        let cp_dm_p = forecast.colour_performance.dm_p_value;
+        let active_name = forecast.selected_model_name.clone();
+        let is_model_degraded = rounds.len() < 30 || cp_bss <= 0.0 || cp_dm_p >= 0.05;
 
         if rounds.is_empty() {
             forecast.baseline_retained = true;
@@ -71,51 +90,51 @@ impl IntelligenceOrchestrator {
             }
         } else if is_model_degraded {
             forecast.baseline_retained = true;
-            let m_name = top_model
-                .map(|m| m.model_name.clone())
-                .unwrap_or_else(|| "Bayesian Dirichlet Shrinkage (alpha=5)".to_string());
-            let m_bss = top_model.map(|m| m.brier_skill_score).unwrap_or(0.0);
-            let m_p = top_model.map(|m| m.statistical_significance_p).unwrap_or(1.0);
-            forecast.selected_model_name = m_name;
+            forecast.selected_model_name = active_name.clone();
             forecast.confidence_label = format!(
-                "Empirical Estimate — Not Validated vs Null (BSS: {:+.2}%, DM p = {:.3})",
-                m_bss * 100.0,
-                m_p
+                "{} — Not Validated vs Null (OOS BSS: {:+.2}%, DM p = {:.3})",
+                active_name,
+                cp_bss * 100.0,
+                cp_dm_p
             );
-            forecast.research_intelligence_state = "EMPIRICAL_DIRECTIONAL_UNVALIDATED".to_string();
+            forecast.research_intelligence_state = forecast
+                .adaptive_research
+                .as_ref()
+                .map(|a| a.signal_tier.clone())
+                .unwrap_or_else(|| "EMPIRICAL_DIRECTIONAL_UNVALIDATED".to_string());
             forecast.status_badge_color = "YELLOW".to_string();
             forecast.status_explanation = format!(
-                "Empirical Dirichlet(alpha=5) estimate active (OOS BSS {:+.2}%), but Diebold-Mariano p = {:.3} (>= 0.05) and multiple-testing checks do not prove predictive edge over random baseline.",
-                m_bss * 100.0,
-                m_p
+                "Active estimator {} ({:.2}% {}) selected by lowest causal OOS Brier (BSS {:+.2}% on N={}), but Diebold-Mariano p = {:.3} (>= 0.05) does not establish statistically significant predictive edge over 50/50.",
+                active_name,
+                forecast.leading_estimate_prob * 100.0,
+                forecast.leading_estimate,
+                cp_bss * 100.0,
+                forecast.colour_performance.total_evaluated,
+                cp_dm_p
             );
         } else {
             forecast.baseline_retained = false;
-            let m_name = top_model
-                .map(|m| m.model_name.clone())
-                .unwrap_or_else(|| "Bayesian Dirichlet Shrinkage (alpha=5)".to_string());
-            let m_bss = top_model.map(|m| m.brier_skill_score).unwrap_or(0.0);
-            let m_p = top_model.map(|m| m.statistical_significance_p).unwrap_or(1.0);
-            forecast.selected_model_name = m_name;
-            forecast.confidence_label = format!("Validated Out-of-Sample (BSS: +{:.2}%, DM p = {:.4})", m_bss * 100.0, m_p);
-            forecast.research_intelligence_state = "LIVE_DIRECTIONAL_SIGNAL".to_string();
+            forecast.selected_model_name = active_name.clone();
+            forecast.confidence_label = format!(
+                "{} Validated OOS (BSS: +{:.2}%, DM p = {:.4})",
+                active_name,
+                cp_bss * 100.0,
+                cp_dm_p
+            );
+            forecast.research_intelligence_state = "VALIDATED_EDGE".to_string();
             forecast.status_badge_color = "GREEN".to_string();
+            forecast.status_explanation = format!(
+                "{} achieved statistically significant OOS improvement vs 50/50 (BSS {:+.2}%, DM p = {:.4} < 0.05).",
+                active_name,
+                cp_bss * 100.0,
+                cp_dm_p
+            );
         }
 
-        // 4. Critical Bug 1 Fix: Synchronize with Frozen Snapshot in Ledger (Colour + Digit immutable!)
+        // 4. Synchronize coherently with Frozen Snapshot in Ledger (Name + Colour Probs + Digit immutable!)
         if let Some(database) = db {
             if let Ok(Some(snap)) = database.get_pending_prediction_for_round(active_betting_round_id) {
-                forecast.immutable_snapshot_token = snap.id;
-                if snap.leading_color == "RED" || snap.leading_color == "GREEN" {
-                    forecast.leading_estimate = snap.leading_color;
-                    forecast.leading_estimate_prob = snap.leading_prob;
-                }
-                if let Some(pd) = snap.predicted_digit {
-                    forecast.leading_digit = pd;
-                }
-                if let Some(pdp) = snap.predicted_digit_prob {
-                    forecast.leading_digit_prob = pdp;
-                }
+                apply_frozen_snapshot_to_forecast(&mut forecast, snap);
             }
         }
 
@@ -132,7 +151,8 @@ impl IntelligenceOrchestrator {
             "Red parity holds 50.0% probability under uniform null baseline prior.".to_string()
         } else {
             format!(
-                "Dirichlet smoothed empirical frequency for digits [0, 2, 4, 6, 8] yields {:.2}%, adjusted by Markov transition conditional factor {:.3}x.",
+                "{} estimates RED probability at {:.2}% (even digits [0, 2, 4, 6, 8]); cumulative empirical frequency factor {:.3}x.",
+                active_name,
                 forecast.color_indicators.iter().find(|c| c.color == "RED").map(|c| c.probability * 100.0).unwrap_or(50.0),
                 advanced.explanation.markov_conditional_factor
             )
@@ -142,20 +162,26 @@ impl IntelligenceOrchestrator {
             "Green parity holds 50.0% probability under uniform null baseline prior.".to_string()
         } else {
             format!(
-                "Dirichlet smoothed empirical frequency for digits [1, 3, 5, 7, 9] yields {:.2}%.",
+                "{} estimates GREEN probability at {:.2}% (odd digits [1, 3, 5, 7, 9]).",
+                active_name,
                 forecast.color_indicators.iter().find(|c| c.color == "GREEN").map(|c| c.probability * 100.0).unwrap_or(50.0)
             )
         };
 
         let why_equilibrium = if is_model_degraded {
-            "Walk-forward Brier Skill Score is <= 0 on the current holdout; displaying direct empirical Bayesian/Markov directional estimate with transparent calibration warning.".to_string()
+            format!(
+                "{} achieved walk-forward OOS BSS {:+.2}% (DM p={:.3}); displaying adaptive estimate transparently with unvalidated statistical edge disclosure.",
+                active_name,
+                cp_bss * 100.0,
+                cp_dm_p
+            )
         } else {
-            "Probability difference reflects calibrated empirical marginal & transition likelihoods.".to_string()
+            format!("{} shows calibrated OOS improvement over 50/50 baseline.", active_name)
         };
 
         let why_estimate_changed = if let Some(lr) = last_round {
             format!(
-                "Round #{} settled with digit {} ({}), updating empirical sample size to {} rounds and recalibrating Dirichlet posterior distribution.",
+                "Round #{} settled with digit {} ({}), updating shared sample to {} verified rounds and recalculating all candidate families A–H.",
                 lr.round_id, last_digit, last_color, rounds.len()
             )
         } else {
@@ -164,11 +190,14 @@ impl IntelligenceOrchestrator {
 
         let why_degraded = if is_model_degraded {
             format!(
-                "Candidate models achieved out-of-sample accuracy of {:.1}%, failing to surpass the 50.0% null benchmark. Chi-square uniformity p-value indicates independent random walk.",
-                top_model.map(|m| m.accuracy_red_green * 100.0).unwrap_or(50.0)
+                "{} achieved {:.1}% walk-forward accuracy (OOS Brier {:.4}, DM p={:.3}), failing to prove p < 0.05 improvement over 50.0% null benchmark.",
+                active_name,
+                forecast.colour_performance.overall_accuracy * 100.0,
+                forecast.colour_performance.brier_score,
+                cp_dm_p
             )
         } else {
-            "Current model maintains positive Brier Skill Score over expanding test windows.".to_string()
+            "Active adaptive model maintains positive Brier Skill Score (DM p < 0.05).".to_string()
         };
 
         let why_waiting = match time_remaining_secs {
@@ -186,16 +215,15 @@ impl IntelligenceOrchestrator {
             "True RNG source entropy (in-house vs external hardware RNG certified)".to_string(),
         ];
 
-        let selected_model_rationale = if is_model_degraded {
-            "Uniform Bayesian Baseline retained per Section 6 & 11 directive: Experimental models with non-positive skill scores must never override null distribution.".to_string()
-        } else {
-            format!(
-                "Selected {} based on highest walk-forward Brier Skill Score ({:.2}%) across {} test rounds.",
-                top_model.map(|m| m.model_name.as_str()).unwrap_or("Bayesian Dirichlet"),
-                top_model.map(|m| m.brier_skill_score * 100.0).unwrap_or(0.0),
-                advanced.feasibility_report.walk_forward_rounds
-            )
-        };
+        let selected_model_rationale = format!(
+            "Selected {} strictly via lowest causal walk-forward OOS Brier ({:.4}, BSS {:+.2}%, DM p={:.3} across N={} OOS rounds).{}",
+            active_name,
+            forecast.colour_performance.brier_score,
+            cp_bss * 100.0,
+            cp_dm_p,
+            forecast.colour_performance.total_evaluated,
+            if is_model_degraded { " Null hypothesis not rejected; observe-only caution advised." } else { "" }
+        );
 
         forecast.evidence_explanation = Some(EvidenceExplanation {
             why_red,
@@ -501,17 +529,7 @@ impl IntelligenceOrchestrator {
         // Freeze concrete RED/GREEN snapshot ONCE per pending target round so every bet is audited.
         if target_round_id != "AWAITING_LIVE_STREAM" && target_round_id != "AWAITING_TARGET" {
             if let Ok(Some(existing_snap)) = db.get_pending_prediction_for_round(&target_round_id) {
-                forecast.immutable_snapshot_token = existing_snap.id.clone();
-                if existing_snap.leading_color == "RED" || existing_snap.leading_color == "GREEN" {
-                    forecast.leading_estimate = existing_snap.leading_color;
-                    forecast.leading_estimate_prob = existing_snap.leading_prob;
-                }
-                if let Some(pd) = existing_snap.predicted_digit {
-                    forecast.leading_digit = pd;
-                }
-                if let Some(pdp) = existing_snap.predicted_digit_prob {
-                    forecast.leading_digit_prob = pdp;
-                }
+                apply_frozen_snapshot_to_forecast(&mut forecast, existing_snap);
             } else {
                 let now = chrono::Utc::now().timestamp_millis();
                 let max_observed = valid_rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");

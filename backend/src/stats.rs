@@ -1,12 +1,13 @@
 use crate::models::{
-    AccuracyTargetFeasibilityReport, AdvancedOptimizationPayload, AlternatingPatternIntelligence,
-    CalibrationBucket, ChiSquareStats, ColorIndicatorProb, ColorPatternStat,
-    CompatibleDigitCandidate, ConfusionMatrix, DigitProb, DigitRoleLeaders,
-    DigitTransitionHighlight, DriftDiagnostic, FrequencyItem, IndependentColourMetrics,
-    IndependentDigitMetrics, ModelAuditResult, ModelEvaluation, ModelForecastComparison,
-    ModelPrediction, NextColourForecast, NextRoundExplanation, PaperPredictionScore,
-    RollingWindowStats, Round, RunsTestStats, SequentialPatternSummary, StatsSummary,
-    StreakBucketStats, StreakInfo, StreakIntelligence, TransitionMatrix, WalkForwardFold,
+    AccuracyTargetFeasibilityReport, AdaptiveColourResearchSummary, AdaptiveModelFamilyResult,
+    AdvancedOptimizationPayload, AlternatingPatternIntelligence, CalibrationBucket, ChiSquareStats,
+    ColorIndicatorProb, ColorPatternStat, CompatibleDigitCandidate, ConfusionMatrix, DigitProb,
+    DigitRoleLeaders, DigitTransitionHighlight, DriftDiagnostic, FrequencyItem,
+    IndependentColourMetrics, IndependentDigitMetrics, ModelAuditResult, ModelEvaluation,
+    ModelForecastComparison, ModelPrediction, NextColourForecast, NextRoundExplanation,
+    PaperPredictionScore, RollingWindowStats, Round, RunsTestStats, SequentialPatternSummary,
+    StatsSummary, StreakBucketStats, StreakInfo, StreakIntelligence, TransitionMatrix,
+    WalkForwardFold, WindowColourAnalysis,
 };
 
 pub fn compute_stats(rounds: &[Round]) -> StatsSummary {
@@ -1468,6 +1469,20 @@ fn build_digit_candidates(
     (compatible, all)
 }
 
+fn two_sided_binomial_p(k: usize, n: usize) -> f64 {
+    if n < 5 {
+        return 1.0;
+    }
+    let nf = n as f64;
+    let diff = ((k as f64 - 0.5 * nf).abs() - 0.5).max(0.0);
+    let sd = (0.25 * nf).sqrt();
+    if sd <= 1e-12 {
+        return 1.0;
+    }
+    let z = diff / sd;
+    (2.0 * (1.0 - standard_normal_cdf(z))).clamp(0.0, 1.0)
+}
+
 /// Section 4: Dedicated Streak Intelligence engine (observed run distribution vs geometric baseline & conditional continuation/reversion).
 pub fn compute_streak_intelligence(rounds: &[Round]) -> StreakIntelligence {
     let seq: Vec<char> = rounds
@@ -1494,6 +1509,7 @@ pub fn compute_streak_intelligence(rounds: &[Round]) -> StreakIntelligence {
             conditional_next_green_prob: 0.5,
             comparable_streak_samples: 0,
             streak_distribution: vec![],
+            streak_p_value: 1.0,
             streak_verdict: "Awaiting live colour observations.".to_string(),
         };
     }
@@ -1583,21 +1599,22 @@ pub fn compute_streak_intelligence(rounds: &[Round]) -> StreakIntelligence {
     let cond_green = 1.0 - cond_red;
     let active_color_str = if cur_c == 'R' { "RED" } else { "GREEN" };
     let baseline_exact_p = 0.5f64.powi(cur_len as i32);
+    let streak_p_val = two_sided_binomial_p(if cur_c == 'R' { comp_red } else { comp_green }, comp_tot);
 
     let streak_verdict = if cur_len >= 4 {
         format!(
-            "Long {} streak ({} in a row; geometric chance {:.2}%). Historically preceded {} comparables ({}→RED, {}→GREEN) — shrunk conditional: {:.1}% RED / {:.1}% GREEN.",
-            active_color_str, cur_len, baseline_exact_p * 100.0, comp_tot, comp_red, comp_green, cond_red * 100.0, cond_green * 100.0
+            "Long {} streak ({} in a row; geometric chance {:.2}%). Historically preceded {} comparables ({}→RED, {}→GREEN) — shrunk conditional: {:.1}% RED / {:.1}% GREEN (p={:.3}).",
+            active_color_str, cur_len, baseline_exact_p * 100.0, comp_tot, comp_red, comp_green, cond_red * 100.0, cond_green * 100.0, streak_p_val
         )
     } else if comp_tot >= 15 {
         format!(
-            "Active streak {} x{} (mean run {:.2}, median {:.1}). Across {} historical peers: {:.1}% RED vs {:.1}% GREEN (baseline 50%).",
-            active_color_str, cur_len, mean_len, median_len, comp_tot, cond_red * 100.0, cond_green * 100.0
+            "Active streak {} x{} (mean run {:.2}, median {:.1}). Across {} historical peers: {:.1}% RED vs {:.1}% GREEN (baseline 50%, p={:.3}).",
+            active_color_str, cur_len, mean_len, median_len, comp_tot, cond_red * 100.0, cond_green * 100.0, streak_p_val
         )
     } else {
         format!(
-            "Active streak {} x{} (sparse historical peer count = {}). Both continuation and reversal remain governed near 50/50.",
-            active_color_str, cur_len, comp_tot
+            "Active streak {} x{} (sparse historical peer count = {}, p={:.3}). Both continuation and reversal remain governed near 50/50.",
+            active_color_str, cur_len, comp_tot, streak_p_val
         )
     };
 
@@ -1615,6 +1632,7 @@ pub fn compute_streak_intelligence(rounds: &[Round]) -> StreakIntelligence {
         conditional_next_green_prob: cond_green,
         comparable_streak_samples: comp_tot,
         streak_distribution: dist,
+        streak_p_value: streak_p_val,
         streak_verdict,
     }
 }
@@ -1637,7 +1655,7 @@ pub fn compute_alternating_pattern_intelligence(rounds: &[Round]) -> Alternating
             .collect()
     };
 
-    let trailing_len = n.min(4);
+    let trailing_len = n.min(5);
     let current_trailing: String = seq[n.saturating_sub(trailing_len)..].iter().collect();
 
     // Measure current alternating chain length (R-G-R-G...)
@@ -1660,13 +1678,18 @@ pub fn compute_alternating_pattern_intelligence(rounds: &[Round]) -> Alternating
         "GRG".to_string(),
         "RRG".to_string(),
         "GGR".to_string(),
+        "RRGG".to_string(),
+        "RGGR".to_string(),
         "RRRG".to_string(),
         "GGGR".to_string(),
+        "RGRGR".to_string(),
+        "GRGRG".to_string(),
     ];
     if current_trailing.len() >= 3 && !targets.contains(&current_trailing) {
         targets.push(current_trailing.clone());
     }
 
+    let num_hypotheses = targets.len().max(1) as f64;
     let mut pattern_stats = Vec::new();
     for pat in targets {
         let plen = pat.len();
@@ -1702,7 +1725,9 @@ pub fn compute_alternating_pattern_intelligence(rounds: &[Round]) -> Alternating
         let sm_g = 1.0 - sm_r;
         let (cl_r, cu_r) = wilson_interval(next_r, occ);
         let oos_acc = if oos_samples > 0 { oos_hits as f64 / oos_samples as f64 } else { 0.50 };
-        let has_edge = oos_samples >= 10 && oos_acc > 0.55;
+        let raw_p = two_sided_binomial_p(next_r, occ);
+        let adj_p = (raw_p * num_hypotheses).min(1.0);
+        let has_edge = oos_samples >= 10 && oos_acc > 0.55 && adj_p < 0.05;
 
         pattern_stats.push(ColorPatternStat {
             pattern: pat,
@@ -1717,6 +1742,8 @@ pub fn compute_alternating_pattern_intelligence(rounds: &[Round]) -> Alternating
             oos_samples,
             oos_accuracy: oos_acc,
             has_oos_edge: has_edge,
+            raw_p_value: raw_p,
+            adjusted_p_value: adj_p,
         });
     }
 
@@ -1793,6 +1820,559 @@ fn build_digit_role_leaders(
     }
 }
 
+fn color_seq_from_rounds(rounds: &[Round]) -> Vec<char> {
+    rounds
+        .iter()
+        .filter_map(|r| match r.primary_color.as_str() {
+            "RED" => Some('R'),
+            "GREEN" => Some('G'),
+            _ => None,
+        })
+        .collect()
+}
+
+fn streak_stats_in_slice(seq: &[char]) -> (String, usize, usize, usize) {
+    if seq.is_empty() {
+        return ("NONE".to_string(), 0, 0, 0);
+    }
+    let mut max_r = 0usize;
+    let mut max_g = 0usize;
+    let mut cur_c = seq[0];
+    let mut cur_len = 1usize;
+    for &c in &seq[1..] {
+        if c == cur_c {
+            cur_len += 1;
+        } else {
+            if cur_c == 'R' { max_r = max_r.max(cur_len); } else { max_g = max_g.max(cur_len); }
+            cur_c = c;
+            cur_len = 1;
+        }
+    }
+    if cur_c == 'R' { max_r = max_r.max(cur_len); } else { max_g = max_g.max(cur_len); }
+    let cur_str = if cur_c == 'R' { "RED" } else { "GREEN" };
+    (cur_str.to_string(), cur_len, max_r, max_g)
+}
+
+fn compute_window_analyses(seq: &[char]) -> Vec<WindowColourAnalysis> {
+    let n = seq.len();
+    let specs: [(&str, usize); 6] = [
+        ("Last 5", 5),
+        ("Last 10", 10),
+        ("Last 20", 20),
+        ("Last 50", 50),
+        ("Last 100", 100),
+        ("All History", usize::MAX),
+    ];
+
+    specs
+        .iter()
+        .map(|&(name, w)| {
+            let start = n.saturating_sub(w);
+            let slice = &seq[start..];
+            let sz = slice.len();
+            let red_count = slice.iter().filter(|&&c| c == 'R').count();
+            let green_count = sz.saturating_sub(red_count);
+            let red_pct = if sz > 0 { red_count as f64 / sz as f64 } else { 0.50 };
+            let green_pct = if sz > 0 { green_count as f64 / sz as f64 } else { 0.50 };
+            let (cur_col, cur_len, max_r, max_g) = streak_stats_in_slice(slice);
+
+            let (mut rr, mut rg, mut gr, mut gg) = (0usize, 0usize, 0usize, 0usize);
+            for win in slice.windows(2) {
+                match (win[0], win[1]) {
+                    ('R', 'R') => rr += 1,
+                    ('R', 'G') => rg += 1,
+                    ('G', 'R') => gr += 1,
+                    ('G', 'G') => gg += 1,
+                    _ => {}
+                }
+            }
+
+            let trailing = slice.last().copied();
+            let cond_next_red = match trailing {
+                Some('R') if rr + rg >= 4 => (rr as f64 + 3.0) / ((rr + rg) as f64 + 6.0),
+                Some('G') if gr + gg >= 4 => (gr as f64 + 3.0) / ((gr + gg) as f64 + 6.0),
+                _ => (red_count as f64 + 3.0) / (sz as f64 + 6.0),
+            };
+            let (ci_l, ci_u) = wilson_interval(red_count, sz);
+
+            WindowColourAnalysis {
+                window_name: name.to_string(),
+                sample_size: sz,
+                red_count,
+                green_count,
+                red_pct,
+                green_pct,
+                current_streak_color: cur_col,
+                current_streak_len: cur_len,
+                longest_red_streak: max_r,
+                longest_green_streak: max_g,
+                rr_transitions: rr,
+                rg_transitions: rg,
+                gr_transitions: gr,
+                gg_transitions: gg,
+                conditional_next_red_prob: cond_next_red,
+                conditional_next_green_prob: 1.0 - cond_next_red,
+                ci_lower_red: ci_l,
+                ci_upper_red: ci_u,
+            }
+        })
+        .collect()
+}
+
+fn eval_base_colour_model_prob(history: &[char], code: &str) -> f64 {
+    let n = history.len();
+    if n == 0 {
+        return 0.50;
+    }
+    match code {
+        "A" => 0.50,
+        "B" => {
+            // Cumulative Bayesian Frequency: Beta(25, 25) symmetric parity prior (equivalent to Dirichlet alpha=5 on 10 digits)
+            let r = history.iter().filter(|&&c| c == 'R').count() as f64;
+            (r + 25.0) / (n as f64 + 50.0)
+        }
+        "C10" => {
+            let sub = &history[n.saturating_sub(10)..];
+            let r = sub.iter().filter(|&&c| c == 'R').count() as f64;
+            (r + 5.0) / (sub.len() as f64 + 10.0)
+        }
+        "C20" => {
+            let sub = &history[n.saturating_sub(20)..];
+            let r = sub.iter().filter(|&&c| c == 'R').count() as f64;
+            (r + 5.0) / (sub.len() as f64 + 10.0)
+        }
+        "C50" => {
+            let sub = &history[n.saturating_sub(50)..];
+            let r = sub.iter().filter(|&&c| c == 'R').count() as f64;
+            (r + 5.0) / (sub.len() as f64 + 10.0)
+        }
+        "D" => {
+            // EWMA (lambda = 0.95) with Beta(5, 5) regularization
+            let mut rw = 5.0f64;
+            let mut tw = 10.0f64;
+            let mut wt = 1.0f64;
+            for &c in history.iter().rev() {
+                tw += wt;
+                if c == 'R' {
+                    rw += wt;
+                }
+                wt *= 0.95;
+            }
+            rw / tw
+        }
+        "E" => {
+            // 1st-Order Markov with Beta(10, 10) smoothing
+            let prev = history[n - 1];
+            let mut r = 0usize;
+            let mut tot = 0usize;
+            for i in 0..(n - 1) {
+                if history[i] == prev {
+                    tot += 1;
+                    if history[i + 1] == 'R' {
+                        r += 1;
+                    }
+                }
+            }
+            (r as f64 + 10.0) / (tot as f64 + 20.0)
+        }
+        "F" => {
+            // Higher-order sequence model (3-gram -> 2-gram -> 1-gram) with hierarchical Katz backoff
+            let p_m1 = eval_base_colour_model_prob(history, "E");
+            let p_m2 = if n >= 3 {
+                let s2 = &history[(n - 2)..];
+                let (mut r2, mut t2) = (0usize, 0usize);
+                for i in 0..(n - 2) {
+                    if &history[i..(i + 2)] == s2 {
+                        t2 += 1;
+                        if history[i + 2] == 'R' { r2 += 1; }
+                    }
+                }
+                (r2 as f64 + 10.0 * p_m1) / (t2 as f64 + 10.0)
+            } else {
+                p_m1
+            };
+            if n >= 4 {
+                let s3 = &history[(n - 3)..];
+                let (mut r3, mut t3) = (0usize, 0usize);
+                for i in 0..(n - 3) {
+                    if &history[i..(i + 3)] == s3 {
+                        t3 += 1;
+                        if history[i + 3] == 'R' { r3 += 1; }
+                    }
+                }
+                (r3 as f64 + 10.0 * p_m2) / (t3 as f64 + 10.0)
+            } else {
+                p_m2
+            }
+        }
+        "G" => {
+            // Uncapped Streak-Conditioned estimator P(next | exact current run color & run length)
+            let cur_c = history[n - 1];
+            let cur_len = history.iter().rev().take_while(|&&c| c == cur_c).count();
+            let mut run = 0usize;
+            let mut comp_r = 0usize;
+            let mut comp_tot = 0usize;
+            for i in 0..(n - 1) {
+                if i == 0 || history[i] != history[i - 1] {
+                    run = 1;
+                } else {
+                    run += 1;
+                }
+                if history[i] == cur_c && run == cur_len {
+                    comp_tot += 1;
+                    if history[i + 1] == 'R' {
+                        comp_r += 1;
+                    }
+                }
+            }
+            (comp_r as f64 + 10.0) / (comp_tot as f64 + 20.0)
+        }
+        _ => 0.50,
+    }
+}
+
+struct WalkForwardAdaptiveOutput {
+    summary: AdaptiveColourResearchSummary,
+    champion_oos_metrics: IndependentColourMetrics,
+}
+
+fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdaptiveOutput {
+    let seq = color_seq_from_rounds(rounds);
+    let n = seq.len();
+    let windows = compute_window_analyses(&seq);
+    let warmup = if n > 30 { 30 } else if n > 5 { 5 } else { 1 };
+
+    struct ModelMeta {
+        family: &'static str,
+        id: &'static str,
+        name: &'static str,
+        desc: &'static str,
+    }
+
+    let metas = [
+        ModelMeta { family: "A", id: "BASELINE_NULL", name: "Uniform 50/50 Baseline", desc: "Theoretical i.i.d. reference P(RED)=0.50, P(GREEN)=0.50." },
+        ModelMeta { family: "B", id: "CUM_BAYES_DIRICHLET", name: "Cumulative Bayesian (Dirichlet alpha=5)", desc: "Complete history frequency regularized with symmetric Beta(25,25) prior." },
+        ModelMeta { family: "C", id: "ROLLING_10", name: "Rolling Window (Last 10)", desc: "Short-term 10-round frequency regularized with Beta(5,5) prior." },
+        ModelMeta { family: "C", id: "ROLLING_20", name: "Rolling Window (Last 20)", desc: "20-round localized frequency regularized with Beta(5,5) prior." },
+        ModelMeta { family: "C", id: "ROLLING_50", name: "Rolling Window (Last 50)", desc: "50-round regime-adaptive frequency regularized with Beta(5,5) prior." },
+        ModelMeta { family: "D", id: "EWMA_095", name: "Exponentially Weighted (EWMA λ=0.95)", desc: "Recency-decaying weights (λ=0.95) across full history with Beta(5,5) prior." },
+        ModelMeta { family: "E", id: "MARKOV_1ST_ORDER", name: "1st-Order Markov Transition", desc: "Conditional next-colour transition P(next | last) with Beta(10,10) smoothing." },
+        ModelMeta { family: "F", id: "SEQ_BACKOFF_M3", name: "Higher-Order Sequence Backoff (M3->M1)", desc: "3-gram -> 2-gram -> 1-gram hierarchical backoff sequence estimator." },
+        ModelMeta { family: "G", id: "STREAK_CONDITIONED", name: "Streak-Conditioned Estimator", desc: "Conditioned empirically on current colour run length with Beta(10,10) smoothing." },
+        ModelMeta { family: "H", id: "ADAPTIVE_ENSEMBLE", name: "Adaptive OOS Ensemble", desc: "Inverse-Brier weighted blend across candidate families + 25% null shrinkage." },
+    ];
+    let eval_codes = ["A", "B", "C10", "C20", "C50", "D", "E", "F", "G", "H"];
+    let m_cnt = metas.len();
+
+    let mut brier_sums = vec![0.0f64; m_cnt];
+    let mut ll_sums = vec![0.0f64; m_cnt];
+    let mut hits = vec![0usize; m_cnt];
+    let mut per_step_diffs: Vec<Vec<f64>> = vec![Vec::new(); m_cnt];
+
+    let mut adaptive_hits = Vec::new();
+    let mut adaptive_brier_sum = 0.0f64;
+    let mut adaptive_ll_sum = 0.0f64;
+    let mut adaptive_cal_sum = 0.0f64;
+    let mut adaptive_diffs = Vec::new();
+
+    let oos_count = n.saturating_sub(warmup);
+    if n > warmup {
+        for t in warmup..n {
+            let hist = &seq[0..t];
+            let actual_r = seq[t] == 'R';
+            let y_r = if actual_r { 1.0 } else { 0.0 };
+
+            // Determine strictly-causal Ensemble H weights & running OOS champion BEFORE seeing seq[t]
+            let prev_steps = t - warmup;
+            let mut weights_h = [0.0f64; 8]; // indices 1..=8 (B..G)
+            let mut w_tot = 0.0f64;
+            let mut best_causal_idx = 5usize; // default D (EWMA) before enough OOS steps
+            let mut best_causal_brier = f64::INFINITY;
+            for j in 1..=8 {
+                let avg_b = if prev_steps > 0 { brier_sums[j] / prev_steps as f64 } else { 0.25 };
+                if prev_steps >= 5 && avg_b < best_causal_brier {
+                    best_causal_brier = avg_b;
+                    best_causal_idx = j;
+                }
+                let w = (-20.0 * (avg_b - 0.24).max(0.0)).exp();
+                weights_h[j - 1] = w;
+                w_tot += w;
+            }
+            // If H itself has beaten individual candidates over >= 15 OOS steps, consider H too
+            if prev_steps >= 15 {
+                let h_avg_b = brier_sums[9] / prev_steps as f64;
+                if h_avg_b < best_causal_brier {
+                    best_causal_idx = 9;
+                }
+            }
+
+            let mut step_probs = [0.50f64; 10];
+            for j in 0..9 {
+                step_probs[j] = eval_base_colour_model_prob(hist, eval_codes[j]);
+            }
+            let raw_h: f64 = (1..=8).map(|j| weights_h[j - 1] * step_probs[j]).sum::<f64>() / w_tot.max(1e-9);
+            step_probs[9] = 0.25 * 0.50 + 0.75 * raw_h;
+
+            // Evaluate causal Adaptive Champion BEFORE seeing seq[t]
+            let champ_pr = step_probs[best_causal_idx].clamp(0.01, 0.99);
+            let champ_pg = 1.0 - champ_pr;
+            let champ_pick_r = champ_pr >= 0.50;
+            let champ_hit = champ_pick_r == actual_r;
+            adaptive_hits.push(champ_hit);
+            let champ_bs = 0.5 * ((champ_pr - y_r).powi(2) + (champ_pg - (1.0 - y_r)).powi(2));
+            adaptive_brier_sum += champ_bs;
+            adaptive_diffs.push(0.25 - champ_bs);
+            let p_true = if actual_r { champ_pr } else { champ_pg };
+            adaptive_ll_sum += -(p_true.max(1e-6)).ln();
+            adaptive_cal_sum += ((champ_pr.max(champ_pg)) - if champ_hit { 1.0 } else { 0.0 }).abs();
+
+            // Record every candidate model's OOS loss at step t
+            for j in 0..m_cnt {
+                let pr = step_probs[j].clamp(0.01, 0.99);
+                let pg = 1.0 - pr;
+                let bs = 0.5 * ((pr - y_r).powi(2) + (pg - (1.0 - y_r)).powi(2));
+                brier_sums[j] += bs;
+                let p_act = if actual_r { pr } else { pg };
+                ll_sums[j] += -(p_act.max(1e-6)).ln();
+                if (pr >= 0.50) == actual_r {
+                    hits[j] += 1;
+                }
+                per_step_diffs[j].push(0.25 - bs);
+            }
+        }
+    }
+
+    // Current inference probabilities from seq[0..n] for ALL models A..H
+    let mut cur_probs = [0.50f64; 10];
+    for j in 0..9 {
+        cur_probs[j] = eval_base_colour_model_prob(&seq, eval_codes[j]);
+    }
+    let mut final_w_h = [0.0f64; 8];
+    let mut final_w_tot = 0.0f64;
+    for j in 1..=8 {
+        let avg_b = if oos_count > 0 { brier_sums[j] / oos_count as f64 } else { 0.25 };
+        let w = (-20.0 * (avg_b - 0.24).max(0.0)).exp();
+        final_w_h[j - 1] = w;
+        final_w_tot += w;
+    }
+    let final_raw_h: f64 = (1..=8).map(|j| final_w_h[j - 1] * cur_probs[j]).sum::<f64>() / final_w_tot.max(1e-9);
+    cur_probs[9] = 0.25 * 0.50 + 0.75 * final_raw_h;
+
+    // Select champion among 1..=9 strictly by lowest walk-forward OOS Brier (or EWMA D when oos_count < 5)
+    let selected_idx = if oos_count >= 5 {
+        (1..m_cnt)
+            .min_by(|&a, &b| {
+                let ba = brier_sums[a] / oos_count as f64;
+                let bb = brier_sums[b] / oos_count as f64;
+                ba.partial_cmp(&bb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| (ll_sums[a] / oos_count as f64).partial_cmp(&(ll_sums[b] / oos_count as f64)).unwrap_or(std::cmp::Ordering::Equal))
+            })
+            .unwrap_or(5)
+    } else {
+        5 // EWMA default until 5 OOS samples exist
+    };
+
+    let mut model_families = Vec::with_capacity(m_cnt);
+    for j in 0..m_cnt {
+        let pr = cur_probs[j].clamp(0.01, 0.99);
+        let pg = 1.0 - pr;
+        let avg_b = if oos_count > 0 { brier_sums[j] / oos_count as f64 } else { 0.25 };
+        let avg_ll = if oos_count > 0 { ll_sums[j] / oos_count as f64 } else { 2.0f64.ln() };
+        let acc = if oos_count > 0 { hits[j] as f64 / oos_count as f64 } else { 0.50 };
+        let bss = 1.0 - (avg_b / 0.25);
+        let dm_p = if j == 0 { 1.0 } else { paired_loss_dm_p_value(&per_step_diffs[j]) };
+        let status = if j == 0 {
+            "BASELINE".to_string()
+        } else if oos_count < 30 {
+            "INSUFFICIENT_OOS".to_string()
+        } else if bss > 0.0 && dm_p < 0.05 {
+            "VALIDATED".to_string()
+        } else if bss > 0.0 {
+            "POSITIVE_UNVALIDATED".to_string()
+        } else {
+            "UNDERPERFORMING_NULL".to_string()
+        };
+
+        let pick = if j == 0 {
+            "EQUILIBRIUM".to_string()
+        } else if pr >= pg {
+            "RED".to_string()
+        } else {
+            "GREEN".to_string()
+        };
+
+        model_families.push(AdaptiveModelFamilyResult {
+            family_code: metas[j].family.to_string(),
+            model_id: metas[j].id.to_string(),
+            model_name: metas[j].name.to_string(),
+            description: metas[j].desc.to_string(),
+            prob_red: pr,
+            prob_green: pg,
+            leading_pick: pick,
+            oos_evaluated: oos_count,
+            oos_hits: hits[j],
+            oos_accuracy: acc,
+            oos_brier: avg_b,
+            oos_log_loss: avg_ll,
+            brier_skill_score: bss,
+            dm_p_value: dm_p,
+            is_selected: j == selected_idx,
+            validation_status: status,
+        });
+    }
+
+    let sel = &model_families[selected_idx];
+    let models_picking_red = model_families.iter().skip(1).filter(|m| m.prob_red > m.prob_green).count();
+    let models_picking_green = model_families.iter().skip(1).filter(|m| m.prob_green >= m.prob_red).count();
+    let active_cand = (models_picking_red + models_picking_green).max(1);
+    let minority = models_picking_red.min(models_picking_green);
+    let disagreement_ratio = minority as f64 / active_cand as f64;
+    let is_near_eq = (sel.prob_red - sel.prob_green).abs() < 0.03;
+
+    let champ_acc = if !adaptive_hits.is_empty() {
+        adaptive_hits.iter().filter(|&&h| h).count() as f64 / adaptive_hits.len() as f64
+    } else {
+        0.50
+    };
+    let champ_brier = if !adaptive_hits.is_empty() { adaptive_brier_sum / adaptive_hits.len() as f64 } else { 0.25 };
+    let champ_ll = if !adaptive_hits.is_empty() { adaptive_ll_sum / adaptive_hits.len() as f64 } else { 2.0f64.ln() };
+    let champ_bss = 1.0 - (champ_brier / 0.25);
+    let champ_dm_p = paired_loss_dm_p_value(&adaptive_diffs);
+
+    let signal_tier = if n < 30 {
+        "INSUFFICIENT_OBSERVATIONS".to_string()
+    } else if champ_bss > 0.0 && champ_dm_p < 0.05 {
+        "VALIDATED_EDGE".to_string()
+    } else if is_near_eq {
+        "NEAR_EQUILIBRIUM".to_string()
+    } else if disagreement_ratio >= 0.30 {
+        "MODEL_DISAGREEMENT".to_string()
+    } else if sel.brier_skill_score > 0.0 {
+        "LEADING_CANDIDATE_UNVALIDATED".to_string()
+    } else {
+        "NO_SIGNAL".to_string()
+    };
+
+    // Build concrete, mathematical "WHY RED / WHY GREEN" reasoning bullets from computed values
+    let mut why_reasons = Vec::new();
+    let w_all = windows.last();
+    let w10 = windows.iter().find(|w| w.window_name == "Last 10");
+    let w20 = windows.iter().find(|w| w.window_name == "Last 20");
+    let w50 = windows.iter().find(|w| w.window_name == "Last 50");
+    if let Some(wa) = w_all {
+        let fav = if wa.green_count >= wa.red_count { "GREEN" } else { "RED" };
+        why_reasons.push(format!(
+            "Cumulative frequency ({} rounds) leans {} ({} RED {:.1}% vs {} GREEN {:.1}%).",
+            wa.sample_size, fav, wa.red_count, wa.red_pct * 100.0, wa.green_count, wa.green_pct * 100.0
+        ));
+    }
+    if let (Some(a10), Some(a20), Some(a50)) = (w10, w20, w50) {
+        let recent_fav = if a10.red_count > a10.green_count { "RED" } else if a10.green_count > a10.red_count { "GREEN" } else { "BALANCED" };
+        why_reasons.push(format!(
+            "Short/medium windows: Last-10 leans {} ({:.1}% R / {:.1}% G), Last-20 is {:.1}% R / {:.1}% G, Last-50 is {:.1}% R / {:.1}% G.",
+            recent_fav, a10.red_pct * 100.0, a10.green_pct * 100.0, a20.red_pct * 100.0, a20.green_pct * 100.0, a50.red_pct * 100.0, a50.green_pct * 100.0
+        ));
+    }
+    if let (Some(e_m), Some(f_m), Some(g_m)) = (
+        model_families.iter().find(|m| m.model_id == "MARKOV_1ST_ORDER"),
+        model_families.iter().find(|m| m.model_id == "SEQ_BACKOFF_M3"),
+        model_families.iter().find(|m| m.model_id == "STREAK_CONDITIONED"),
+    ) {
+        why_reasons.push(format!(
+            "Markov-1 estimates {:.1}% {} (BSS {:+.2}%), Higher-Order Backoff estimates {:.1}% {} (BSS {:+.2}%), Streak model estimates {:.1}% {} (BSS {:+.2}%).",
+            e_m.prob_red.max(e_m.prob_green) * 100.0, e_m.leading_pick, e_m.brier_skill_score * 100.0,
+            f_m.prob_red.max(f_m.prob_green) * 100.0, f_m.leading_pick, f_m.brier_skill_score * 100.0,
+            g_m.prob_red.max(g_m.prob_green) * 100.0, g_m.leading_pick, g_m.brier_skill_score * 100.0
+        ));
+    }
+    why_reasons.push(format!(
+        "Model vote across 9 active estimators: {} favour RED vs {} favour GREEN ({:.0}% disagreement).",
+        models_picking_red, models_picking_green, disagreement_ratio * 100.0
+    ));
+    why_reasons.push(format!(
+        "Displayed probability ({:.2}% {}) is generated directly by {}, selected by lowest walk-forward OOS Brier ({:.4}, BSS {:+.2}%, DM p={:.3} on N={}).",
+        sel.prob_red.max(sel.prob_green) * 100.0,
+        sel.leading_pick,
+        sel.model_name,
+        sel.oos_brier,
+        sel.brier_skill_score * 100.0,
+        sel.dm_p_value,
+        oos_count
+    ));
+
+    let pop_note = format!(
+        "Total verified rounds = {} = {} warmup + {} causal walk-forward OOS evaluations (Brier/Acc metrics exclude initial warmup to prevent hindsight leakage).",
+        n, warmup.min(n), oos_count
+    );
+
+    let roll_adapt = |k: usize| -> f64 {
+        let s = adaptive_hits.len().saturating_sub(k);
+        let sub = &adaptive_hits[s..];
+        if sub.is_empty() { 0.50 } else { sub.iter().filter(|&&h| h).count() as f64 / sub.len() as f64 }
+    };
+
+    let champion_oos_metrics = IndependentColourMetrics {
+        total_evaluated: adaptive_hits.len(),
+        correct: adaptive_hits.iter().filter(|&&h| h).count(),
+        incorrect: adaptive_hits.iter().filter(|&&h| !h).count(),
+        overall_accuracy: champ_acc,
+        rolling_20_acc: roll_adapt(20),
+        rolling_50_acc: roll_adapt(50),
+        rolling_100_acc: roll_adapt(100),
+        brier_score: champ_brier,
+        baseline_brier: 0.25,
+        brier_skill_score: champ_bss,
+        log_loss: champ_ll,
+        baseline_log_loss: 2.0f64.ln(),
+        dm_p_value: champ_dm_p,
+        calibration_error: if !adaptive_hits.is_empty() { (adaptive_cal_sum / adaptive_hits.len() as f64).min(1.0) } else { 0.0 },
+    };
+
+    WalkForwardAdaptiveOutput {
+        summary: AdaptiveColourResearchSummary {
+            selected_family_code: sel.family_code.clone(),
+            selected_model_id: sel.model_id.clone(),
+            selected_model_name: sel.model_name.clone(),
+            selected_prob_red: sel.prob_red,
+            selected_prob_green: sel.prob_green,
+            signal_tier,
+            is_near_equilibrium: is_near_eq,
+            models_picking_red,
+            models_picking_green,
+            model_disagreement_ratio: disagreement_ratio,
+            total_observations: n,
+            warmup_rounds: warmup.min(n),
+            oos_evaluated_rounds: oos_count,
+            evaluation_population_note: pop_note,
+            window_analyses: windows,
+            model_families,
+            why_colour_reasons: why_reasons,
+        },
+        champion_oos_metrics,
+    }
+}
+
+/// Rescales within-parity Bayesian+Recent-20+Markov digit weights so Even sums to target_red & Odd sums to target_green.
+fn compute_coherent_digit_posterior(rounds: &[Round], target_red: f64, target_green: f64) -> [f64; 10] {
+    let base_d = causal_digit_posterior(rounds);
+    let r20 = causal_rolling_probs(rounds, 20);
+    let mut blended = [0.10f64; 10];
+    for d in 0..10 {
+        blended[d] = 0.70 * base_d[d] + 0.30 * r20[d];
+    }
+    let even_sum: f64 = [0usize, 2, 4, 6, 8].iter().map(|&d| blended[d]).sum::<f64>().max(1e-9);
+    let odd_sum: f64 = [1usize, 3, 5, 7, 9].iter().map(|&d| blended[d]).sum::<f64>().max(1e-9);
+    let mut out = [0.10f64; 10];
+    for &d in &[0usize, 2, 4, 6, 8] {
+        out[d] = target_red * (blended[d] / even_sum);
+    }
+    for &d in &[1usize, 3, 5, 7, 9] {
+        out[d] = target_green * (blended[d] / odd_sum);
+    }
+    out
+}
+
 pub fn compute_next_colour_forecast(
     rounds: &[Round],
     upcoming_round_id: &str,
@@ -1802,9 +2382,19 @@ pub fn compute_next_colour_forecast(
     let total = rounds.len();
     let now = chrono::Utc::now().timestamp_millis();
 
-    // 1. Causal digit counts & regularized Bayesian Dirichlet(alpha=5) + cautious Markov shrinkage
+    // 1. Causal Adaptive Colour Research Engine (Multi-Window 5..All + Model Families A..H)
+    let adaptive_bundle = compute_adaptive_colour_research_bundle(rounds);
+    let active_model_name = adaptive_bundle.summary.selected_model_name.clone();
     let (_, digit_counts, valid_digits) = causal_dirichlet_alpha_probs(rounds, 5.0);
-    let p_digits = causal_digit_posterior(rounds);
+    let p_digits = if rounds.is_empty() {
+        [0.10f64; 10]
+    } else {
+        compute_coherent_digit_posterior(
+            rounds,
+            adaptive_bundle.summary.selected_prob_red,
+            adaptive_bundle.summary.selected_prob_green,
+        )
+    };
     let n_float = valid_digits as f64;
     let mut digit_probabilities = Vec::with_capacity(10);
 
@@ -2108,12 +2698,13 @@ pub fn compute_next_colour_forecast(
     let second_best_digit = compatible_digits.get(1).map(|c| c.digit).unwrap_or(leading_digit);
     let third_best_digit = compatible_digits.get(2).map(|c| c.digit).unwrap_or(second_best_digit);
 
-    let colour_performance = compute_independent_colour_metrics(rounds);
+    let colour_performance = adaptive_bundle.champion_oos_metrics;
     let digit_performance = compute_independent_digit_metrics(rounds);
     let sequential_patterns = build_sequential_pattern_summary(rounds);
     let streak_intelligence = compute_streak_intelligence(rounds);
     let pattern_intelligence = compute_alternating_pattern_intelligence(rounds);
     let digit_leaders = build_digit_role_leaders(rounds, &p_digits, leading_digit);
+    let adaptive_summary = adaptive_bundle.summary;
 
     let snap_raw = format!("{}:{}:{:.4}:{:.4}:{}:{}", upcoming_round_id, now, prob_red, prob_green, leading_estimate, leading_digit);
     let immutable_snapshot_token = format!("snap_sha256_{}", &hex::encode(Sha256::digest(snap_raw.as_bytes()))[0..16]);
@@ -2152,6 +2743,7 @@ pub fn compute_next_colour_forecast(
         round_decision: None,
         self_improvement: None,
         previous_prediction_diff: None,
+        adaptive_research: Some(adaptive_summary),
         verified_observation_count: total,
         max_observed_round_id,
         data_snapshot_version,
@@ -2170,7 +2762,7 @@ pub fn compute_next_colour_forecast(
         baseline_retained: false,
         cognitive_bias: None,
         evidence_explanation: None,
-        selected_model_name: "Bayesian Dirichlet Shrinkage (alpha=5)".to_string(),
+        selected_model_name: active_model_name,
         confidence_label: "Statistically Calibrated Wilson Interval".to_string(),
         data_source: "NO_LIVE_DATA".to_string(),
     }

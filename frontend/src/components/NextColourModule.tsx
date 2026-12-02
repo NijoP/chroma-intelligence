@@ -405,37 +405,72 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           </div>
         </div>
 
-        {/* Previous vs Current Prediction & Outcome Transition Card (Section 7) */}
+        {/* Previous vs Current Prediction, Probability Shift & Adaptive Reasoning (Panels B & G) */}
         {forecast.previous_prediction_diff && !isNoLiveData && (
-          <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs font-mono">
-            <div>
-              <span className="text-[10px] text-slate-500 uppercase block">Previous Forecast (#{forecast.previous_prediction_diff.previous_round_id.slice(-4)})</span>
-              <span className="font-bold text-slate-200">
-                {forecast.previous_prediction_diff.previous_predicted_color} ({(forecast.previous_prediction_diff.previous_predicted_prob * 100).toFixed(2)}%)
-                {forecast.previous_prediction_diff.previous_predicted_digit !== null && forecast.previous_prediction_diff.previous_predicted_digit !== undefined
-                  ? ` • D${forecast.previous_prediction_diff.previous_predicted_digit}`
-                  : ""}
-              </span>
+          <div className="p-4 rounded-xl bg-slate-950/90 border border-slate-800 space-y-3 text-xs font-mono">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <span className="text-[10px] text-slate-500 uppercase block">
+                  Previous Prediction (#{forecast.previous_prediction_diff.previous_round_id.slice(-4)})
+                </span>
+                <span className="font-bold text-slate-200">
+                  {forecast.previous_prediction_diff.previous_predicted_color} {(forecast.previous_prediction_diff.previous_predicted_prob * 100).toFixed(2)}%
+                  {forecast.previous_prediction_diff.previous_predicted_digit !== null && forecast.previous_prediction_diff.previous_predicted_digit !== undefined
+                    ? ` • D${forecast.previous_prediction_diff.previous_predicted_digit}`
+                    : ""}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 uppercase block">Actual Result</span>
+                <span className={`font-bold ${forecast.previous_prediction_diff.previous_outcome === "CORRECT" ? "text-emerald-400" : "text-rose-400"}`}>
+                  D{forecast.previous_prediction_diff.actual_digit} — {forecast.previous_prediction_diff.actual_color} ({forecast.previous_prediction_diff.previous_outcome})
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 uppercase block">
+                  Current Prediction (#{forecast.previous_prediction_diff.current_target_round_id.slice(-4)})
+                </span>
+                <span className="font-bold text-cyan-300">
+                  {forecast.previous_prediction_diff.current_predicted_color} {(forecast.previous_prediction_diff.current_predicted_prob * 100).toFixed(2)}% • D{forecast.previous_prediction_diff.current_predicted_digit}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 uppercase block">Probability Change &amp; Version</span>
+                <span className={`font-bold ${forecast.previous_prediction_diff.probability_delta >= 0 ? "text-emerald-400" : "text-amber-400"}`}>
+                  {forecast.previous_prediction_diff.probability_delta >= 0 ? "+" : ""}
+                  {(forecast.previous_prediction_diff.probability_delta * 100).toFixed(2)} pp • {forecast.data_snapshot_version || `SNAP_V${liveCount}`}
+                </span>
+              </div>
             </div>
-            <div>
-              <span className="text-[10px] text-slate-500 uppercase block">Actual Settled Outcome</span>
-              <span className={`font-bold ${forecast.previous_prediction_diff.previous_outcome === "CORRECT" ? "text-emerald-400" : "text-rose-400"}`}>
-                D{forecast.previous_prediction_diff.actual_digit} ({forecast.previous_prediction_diff.actual_color}) • {forecast.previous_prediction_diff.previous_outcome}
-              </span>
-            </div>
-            <div>
-              <span className="text-[10px] text-slate-500 uppercase block">Recalculated Next Target (#{forecast.previous_prediction_diff.current_target_round_id.slice(-4)})</span>
-              <span className="font-bold text-cyan-300">
-                {forecast.previous_prediction_diff.current_predicted_color} ({(forecast.previous_prediction_diff.current_predicted_prob * 100).toFixed(2)}%) • D{forecast.previous_prediction_diff.current_predicted_digit}
-              </span>
-            </div>
-            <div>
-              <span className="text-[10px] text-slate-500 uppercase block">Probability Update Shift (N={liveCount})</span>
-              <span className={`font-bold ${forecast.previous_prediction_diff.probability_delta >= 0 ? "text-emerald-400" : "text-amber-400"}`}>
-                {forecast.previous_prediction_diff.probability_delta >= 0 ? "+" : ""}
-                {(forecast.previous_prediction_diff.probability_delta * 100).toFixed(2)}% • {forecast.data_snapshot_version || `SNAP_V${liveCount}`}
-              </span>
-            </div>
+
+            {forecast.adaptive_research && (
+              <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+                    Why Did Estimate Select {forecast.leading_estimate}? ({forecast.adaptive_research.selected_model_name})
+                  </span>
+                  <div className="flex flex-wrap gap-1.5 text-[10px]">
+                    <span className={`px-2 py-0.5 rounded border font-bold ${
+                      forecast.adaptive_research.signal_tier === "VALIDATED_EDGE"
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                        : forecast.adaptive_research.signal_tier === "NEAR_EQUILIBRIUM"
+                        ? "bg-slate-800 text-slate-300 border-slate-700"
+                        : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                    }`}>
+                      {forecast.adaptive_research.signal_tier}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
+                      Vote: {forecast.adaptive_research.models_picking_red}R vs {forecast.adaptive_research.models_picking_green}G
+                    </span>
+                  </div>
+                </div>
+                <ul className="space-y-0.5 text-[11px] text-slate-300 list-disc list-inside">
+                  {forecast.adaptive_research.why_colour_reasons.map((reason, idx) => (
+                    <li key={idx}>{reason}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
 

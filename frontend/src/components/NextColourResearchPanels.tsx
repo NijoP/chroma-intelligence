@@ -30,7 +30,7 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
   isArchiveFallback,
 }) => {
   const { splitSummary, snapshots, refreshLedgerAndSplits } = useChromaData();
-  const [seqWindow, setSeqWindow] = useState<20 | 50 | 100>(20);
+  const [seqWindow, setSeqWindow] = useState<5 | 10 | 20 | 50 | 100>(20);
   const [selectedDigit, setSelectedDigit] = useState<number>(forecast.leading_digit ?? 1);
   const [colourStake, setColourStake] = useState<number>(20);
   const [digitStake, setDigitStake] = useState<number>(10);
@@ -76,6 +76,7 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
     }
   };
 
+  const ar = forecast.adaptive_research;
   const cp = forecast.colour_performance;
   const dp = forecast.digit_performance;
   const seq = forecast.sequential_patterns;
@@ -85,19 +86,29 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
   const si = forecast.self_improvement;
   const q8 = forecast.reasoning_8q;
 
+  const fullColorSeq = pat?.last_100_colors || [];
+  const fullDigitSeq = seq?.last_100_digits || [];
   const colorList =
-    seqWindow === 20
+    seqWindow === 5
+      ? fullColorSeq.slice(-5)
+      : seqWindow === 10
+      ? fullColorSeq.slice(-10)
+      : seqWindow === 20
       ? pat?.last_20_colors || []
       : seqWindow === 50
       ? pat?.last_50_colors || []
-      : pat?.last_100_colors || [];
+      : fullColorSeq;
 
   const seqDigits =
-    seqWindow === 20
+    seqWindow === 5
+      ? fullDigitSeq.slice(-5)
+      : seqWindow === 10
+      ? fullDigitSeq.slice(-10)
+      : seqWindow === 20
       ? seq?.last_20_digits || []
       : seqWindow === 50
       ? seq?.last_50_digits || []
-      : seq?.last_100_digits || [];
+      : fullDigitSeq;
 
   const splits: PaperPositionSplit[] = splitSummary?.position_splits || [];
   const currentBankroll = splitSummary?.current_bankroll ?? startingBankroll;
@@ -127,10 +138,11 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                 </p>
               </div>
             </div>
-            <div className="flex items-center space-x-1 text-xs">
-              {([20, 50, 100] as const).map((w) => (
+            <div className="flex flex-wrap items-center gap-1 text-xs">
+              {([5, 10, 20, 50, 100] as const).map((w) => (
                 <button
                   key={w}
+                  type="button"
                   onClick={() => setSeqWindow(w)}
                   className={`px-2.5 py-1 rounded border transition cursor-pointer ${
                     seqWindow === w
@@ -143,6 +155,51 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
               ))}
             </div>
           </div>
+
+          {/* Multi-Window Colour Analysis (Last 5, 10, 20, 50, 100 & All History) */}
+          {ar && ar.window_analyses && ar.window_analyses.length > 0 && (
+            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 overflow-x-auto text-[11px]">
+              <span className="text-[10px] text-slate-400 uppercase font-bold block mb-2">
+                Multi-Window Chronological Behaviour (Last 5, 10, 20, 50, 100 &amp; Full History)
+              </span>
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 text-slate-500">
+                    <th className="py-1 px-2">Window</th>
+                    <th className="py-1 px-2">N</th>
+                    <th className="py-1 px-2">RED % (Count)</th>
+                    <th className="py-1 px-2">GREEN % (Count)</th>
+                    <th className="py-1 px-2">Streak (Max R/G)</th>
+                    <th className="py-1 px-2">Transitions RR/RG/GR/GG</th>
+                    <th className="py-1 px-2">Cond P(R/G)</th>
+                    <th className="py-1 px-2">95% CI (RED)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                  {ar.window_analyses.map((w) => (
+                    <tr key={w.window_name}>
+                      <td className="py-1.5 px-2 font-bold text-slate-100">{w.window_name}</td>
+                      <td className="py-1.5 px-2">{w.sample_size}</td>
+                      <td className="py-1.5 px-2 text-red-400">{(w.red_pct * 100).toFixed(1)}% ({w.red_count})</td>
+                      <td className="py-1.5 px-2 text-emerald-400">{(w.green_pct * 100).toFixed(1)}% ({w.green_count})</td>
+                      <td className="py-1.5 px-2">
+                        {w.current_streak_color} x{w.current_streak_len} ({w.longest_red_streak}R/{w.longest_green_streak}G)
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-400">
+                        {w.rr_transitions}/{w.rg_transitions}/{w.gr_transitions}/{w.gg_transitions}
+                      </td>
+                      <td className="py-1.5 px-2 text-cyan-300">
+                        {(w.conditional_next_red_prob * 100).toFixed(1)}%R / {(w.conditional_next_green_prob * 100).toFixed(1)}%G
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-400">
+                        [{(w.ci_lower_red * 100).toFixed(0)}–{(w.ci_upper_red * 100).toFixed(0)}%]
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {/* Last 20 / 50 / 100 Colour + Digit Chips */}
           <div className="space-y-2">
@@ -237,7 +294,7 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                   <tbody className="divide-y divide-slate-800/60 text-slate-300">
                     {st.streak_distribution.map((b) => (
                       <tr key={b.length}>
-                        <td className="py-1 px-2 font-bold">{b.length === 6 ? "6+" : `x${b.length}`}</td>
+                        <td className="py-1 px-2 font-bold">{b.length === 6 ? ">5" : `x${b.length}`}</td>
                         <td className="py-1 px-2">{b.observed_count}</td>
                         <td className="py-1 px-2">
                           {(b.observed_freq * 100).toFixed(1)}% / {(b.expected_freq_baseline * 100).toFixed(1)}%
@@ -248,13 +305,16 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                     ))}
                   </tbody>
                 </table>
+                <div className="mt-2 text-[10px] text-slate-400">
+                  Max Historical Streak (Uncapped): <strong className="text-red-400">{st.max_red_streak}R</strong> / <strong className="text-emerald-400">{st.max_green_streak}G</strong> • Continuation Binomial p = {(st.streak_p_value ?? 1.0).toFixed(3)}
+                </div>
               </div>
             )}
 
             {pat && pat.pattern_stats.length > 0 && (
               <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 overflow-x-auto">
                 <span className="text-[10px] text-slate-400 uppercase font-bold block mb-2">
-                  Named Alternating &amp; Repeated Sequence N-Grams (Causal OOS)
+                  Alternating &amp; Repeated Sequence N-Grams (Causal OOS + Multiple-Test Correction)
                 </span>
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -264,6 +324,7 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                       <th className="py-1 px-2">Next R / G</th>
                       <th className="py-1 px-2">Smoothed R%</th>
                       <th className="py-1 px-2">OOS Acc (N)</th>
+                      <th className="py-1 px-2">p / Adj-p</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 text-slate-300">
@@ -276,6 +337,9 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                         <td className={`py-1 px-2 ${ps.has_oos_edge ? "text-emerald-400 font-bold" : "text-slate-400"}`}>
                           {ps.oos_samples > 0 ? `${(ps.oos_accuracy * 100).toFixed(1)}% (${ps.oos_samples})` : "Low N"}
                         </td>
+                        <td className="py-1 px-2 text-slate-400">
+                          {(ps.raw_p_value ?? 1).toFixed(2)} / {(ps.adjusted_p_value ?? 1).toFixed(2)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -283,6 +347,65 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
               </div>
             )}
           </div>
+
+          {/* Model Family Comparison Matrix A..H (Panel F) */}
+          {ar && ar.model_families && ar.model_families.length > 0 && (
+            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 overflow-x-auto text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <span className="text-[10px] text-slate-400 uppercase font-bold">
+                  Adaptive Colour Research Model Families (A–H Walk-Forward Comparison — Lowest OOS Brier Selected)
+                </span>
+                <span className="text-[10px] text-cyan-300">
+                  Vote: {ar.models_picking_red} RED / {ar.models_picking_green} GREEN • Active: {ar.selected_model_name}
+                </span>
+              </div>
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 text-slate-500">
+                    <th className="py-1 px-2">Family</th>
+                    <th className="py-1 px-2">Estimator</th>
+                    <th className="py-1 px-2">Pick</th>
+                    <th className="py-1 px-2">P(RED) / P(GREEN)</th>
+                    <th className="py-1 px-2">OOS Acc (N)</th>
+                    <th className="py-1 px-2">OOS Brier</th>
+                    <th className="py-1 px-2">BSS</th>
+                    <th className="py-1 px-2">DM p</th>
+                    <th className="py-1 px-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                  {ar.model_families.map((m) => (
+                    <tr key={m.model_id} className={m.is_selected ? "bg-emerald-500/10" : ""}>
+                      <td className="py-1.5 px-2 font-bold text-slate-200">{m.family_code}</td>
+                      <td className="py-1.5 px-2 font-bold text-slate-100">
+                        {m.model_name}{" "}
+                        {m.is_selected && (
+                          <span className="ml-1 px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px]">
+                            ACTIVE
+                          </span>
+                        )}
+                      </td>
+                      <td className={`py-1.5 px-2 font-bold ${m.leading_pick === "RED" ? "text-red-400" : m.leading_pick === "GREEN" ? "text-emerald-400" : "text-slate-400"}`}>
+                        {m.leading_pick}
+                      </td>
+                      <td className="py-1.5 px-2">
+                        {(m.prob_red * 100).toFixed(1)}% / {(m.prob_green * 100).toFixed(1)}%
+                      </td>
+                      <td className="py-1.5 px-2">
+                        {(m.oos_accuracy * 100).toFixed(1)}% ({m.oos_hits}/{m.oos_evaluated})
+                      </td>
+                      <td className="py-1.5 px-2">{m.oos_brier.toFixed(4)}</td>
+                      <td className={`py-1.5 px-2 font-bold ${m.brier_skill_score > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        {(m.brier_skill_score * 100).toFixed(2)}%
+                      </td>
+                      <td className="py-1.5 px-2">{m.dm_p_value.toFixed(3)}</td>
+                      <td className="py-1.5 px-2 text-[10px] text-slate-400">{m.validation_status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {st && (
             <p className="text-xs text-slate-300 bg-slate-950/70 p-3 rounded-lg border border-slate-800">
@@ -539,6 +662,12 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                   <span className="text-[10px] text-slate-400 block">DM p = {cp.dm_p_value.toFixed(3)}</span>
                 </div>
               </div>
+              {ar && (
+                <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] text-slate-400">
+                  {ar.evaluation_population_note}
+                  {si ? ` • Live Frozen Snapshots Settled: ${si.total_snapshots_evaluated}.` : ""}
+                </div>
+              )}
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">

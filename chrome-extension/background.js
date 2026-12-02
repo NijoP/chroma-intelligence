@@ -87,7 +87,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       game_id: "101345",
       provider: "1xBet / JILI Color Prediction",
       origin: tabOrigin,
-      href: tabUrl,
+      href: frameUrl,
       frame_origin: frameOrigin,
       frame_url: frameUrl,
       is_iframe: Boolean(p.is_iframe),

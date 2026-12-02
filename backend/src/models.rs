@@ -522,6 +522,7 @@ pub struct StreakIntelligence {
     pub conditional_next_green_prob: f64,
     pub comparable_streak_samples: usize,
     pub streak_distribution: Vec<StreakBucketStats>,
+    pub streak_p_value: f64,
     pub streak_verdict: String,
 }
 
@@ -539,6 +540,8 @@ pub struct ColorPatternStat {
     pub oos_samples: usize,
     pub oos_accuracy: f64,
     pub has_oos_edge: bool,
+    pub raw_p_value: f64,
+    pub adjusted_p_value: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -622,6 +625,69 @@ pub struct ResearchReasoning8Q {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowColourAnalysis {
+    pub window_name: String,
+    pub sample_size: usize,
+    pub red_count: usize,
+    pub green_count: usize,
+    pub red_pct: f64,
+    pub green_pct: f64,
+    pub current_streak_color: String,
+    pub current_streak_len: usize,
+    pub longest_red_streak: usize,
+    pub longest_green_streak: usize,
+    pub rr_transitions: usize,
+    pub rg_transitions: usize,
+    pub gr_transitions: usize,
+    pub gg_transitions: usize,
+    pub conditional_next_red_prob: f64,
+    pub conditional_next_green_prob: f64,
+    pub ci_lower_red: f64,
+    pub ci_upper_red: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdaptiveModelFamilyResult {
+    pub family_code: String, // "A".."H"
+    pub model_id: String,
+    pub model_name: String,
+    pub description: String,
+    pub prob_red: f64,
+    pub prob_green: f64,
+    pub leading_pick: String,
+    pub oos_evaluated: usize,
+    pub oos_hits: usize,
+    pub oos_accuracy: f64,
+    pub oos_brier: f64,
+    pub oos_log_loss: f64,
+    pub brier_skill_score: f64,
+    pub dm_p_value: f64,
+    pub is_selected: bool,
+    pub validation_status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdaptiveColourResearchSummary {
+    pub selected_family_code: String,
+    pub selected_model_id: String,
+    pub selected_model_name: String,
+    pub selected_prob_red: f64,
+    pub selected_prob_green: f64,
+    pub signal_tier: String, // "VALIDATED_EDGE", "LEADING_CANDIDATE_UNVALIDATED", "NEAR_EQUILIBRIUM", "MODEL_DISAGREEMENT", "INSUFFICIENT_OBSERVATIONS", "NO_SIGNAL"
+    pub is_near_equilibrium: bool,
+    pub models_picking_red: usize,
+    pub models_picking_green: usize,
+    pub model_disagreement_ratio: f64,
+    pub total_observations: usize,
+    pub warmup_rounds: usize,
+    pub oos_evaluated_rounds: usize,
+    pub evaluation_population_note: String,
+    pub window_analyses: Vec<WindowColourAnalysis>,
+    pub model_families: Vec<AdaptiveModelFamilyResult>,
+    pub why_colour_reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviousPredictionDiff {
     pub previous_round_id: String,
     pub previous_predicted_color: String,
@@ -667,6 +733,7 @@ pub struct NextColourForecast {
     pub round_decision: Option<RoundDecisionStatus>,
     pub self_improvement: Option<SelfImprovementReport>,
     pub previous_prediction_diff: Option<PreviousPredictionDiff>,
+    pub adaptive_research: Option<AdaptiveColourResearchSummary>,
     pub verified_observation_count: usize,
     pub max_observed_round_id: String,
     pub data_snapshot_version: String,

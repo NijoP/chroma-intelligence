@@ -1101,3 +1101,88 @@ async fn adv_13_authoritative_sync_and_five_round_lifecycle() {
         assert_eq!(s.status, "SETTLED");
     }
 }
+
+#[tokio::test]
+async fn adv_14_adaptive_oos_selection_and_ten_round_regime_shift() {
+    let (addr, state) = spawn_test_server().await;
+    let base_ts = chrono::Utc::now().timestamp_millis() - 1_500_000;
+
+    // Seed 60 initial rounds favoring GREEN (~70% GREEN), followed by 50 rounds favoring RED (~75% RED)
+    // A pure cumulative average still leans slightly GREEN/near-50%, whereas regime-adaptive models (Rolling-50/EWMA)
+    // outperform cumulative out-of-sample AND adapt cleanly to RED without artificial toggling.
+    for i in 0..60_i64 {
+        let d = if i % 10 < 7 { 1 } else { 2 }; // 70% GREEN
+        let mut r = make_round(&format!("{}", 376138000000000_i64 + i), d, "1xbet-live-bridge", "LIVE_WEB_OBSERVED");
+        r.observation_ts = base_ts + i * 10_000;
+        r.result_ts = Some(r.observation_ts);
+        r.created_at = r.observation_ts;
+        state.db.insert_round(&r, "Early green regime", "BRIDGE").unwrap();
+    }
+    for i in 60..110_i64 {
+        let d = if i % 4 == 0 { 3 } else { 4 }; // 75% RED
+        let mut r = make_round(&format!("{}", 376138000000000_i64 + i), d, "1xbet-live-bridge", "LIVE_WEB_OBSERVED");
+        r.observation_ts = base_ts + i * 10_000;
+        r.result_ts = Some(r.observation_ts);
+        r.created_at = r.observation_ts;
+        state.db.insert_round(&r, "Recent red regime", "BRIDGE").unwrap();
+    }
+
+    let (_, init_fc) = send_http(addr, "GET", "/api/forecast/next", None).await;
+    assert_eq!(init_fc["adaptive_research"]["window_analyses"].as_array().unwrap().len(), 6);
+    assert_eq!(init_fc["adaptive_research"]["model_families"].as_array().unwrap().len(), 10);
+    // Selected model name MUST exactly match adaptive_research.selected_model_name
+    assert_eq!(init_fc["selected_model_name"], init_fc["adaptive_research"]["selected_model_name"]);
+    // Selected probability MUST equal adaptive_research selected_prob_red / green
+    let sel_r = init_fc["adaptive_research"]["selected_prob_red"].as_f64().unwrap();
+    let sel_g = init_fc["adaptive_research"]["selected_prob_green"].as_f64().unwrap();
+    let ci_r = init_fc["color_indicators"].as_array().unwrap().iter().find(|c| c["color"] == "RED").unwrap()["probability"].as_f64().unwrap();
+    let ci_g = init_fc["color_indicators"].as_array().unwrap().iter().find(|c| c["color"] == "GREEN").unwrap()["probability"].as_f64().unwrap();
+    assert!((sel_r - ci_r).abs() < 1e-6);
+    assert!((sel_g - ci_g).abs() < 1e-6);
+
+    // Stream 10 consecutive settled transitions and verify every round updates windows, counts, snapshots & explanations
+    let mut prev_ids = Vec::new();
+    for step in 0..10_i64 {
+        let rid = format!("{}", 376138000000110_i64 + step);
+        let d = [0, 2, 4, 3, 6, 8, 2, 4, 6, 0][step as usize];
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/observation/sync",
+            Some(json!({
+                "event_name": "ROUND_SETTLED",
+                "round_id": rid,
+                "digit": d,
+                "raw_data": { "origin": "https://1x-bet-indian.com" },
+                "client_ts": chrono::Utc::now().timestamp_millis()
+            })),
+        )
+        .await;
+        assert_eq!(code, 200);
+        let expected_n = (111 + step) as i64;
+        assert_eq!(body["round_state"]["verified_observation_count"], expected_n);
+
+        let (_, fc) = send_http(addr, "GET", "/api/forecast/next", None).await;
+        assert_eq!(fc["sample_size_evaluated"], expected_n);
+        assert_eq!(fc["verified_observation_count"], expected_n);
+        assert_eq!(fc["max_observed_round_id"], rid);
+        assert_eq!(fc["selected_model_name"], fc["adaptive_research"]["selected_model_name"]);
+        assert!(fc["adaptive_research"]["why_colour_reasons"].as_array().unwrap().len() >= 4);
+        assert!(fc["streak_intelligence"]["max_red_streak"].as_u64().unwrap() >= 3);
+        let tok = fc["immutable_snapshot_token"].as_str().unwrap().to_string();
+        assert!(!prev_ids.contains(&tok));
+        prev_ids.push(tok);
+    }
+
+    // Even digits sum == P(RED), odd digits sum == P(GREEN), and max_red_streak exceeds 5 uncapped
+    let (_, final_fc) = send_http(addr, "GET", "/api/forecast/next", None).await;
+    assert!(final_fc["streak_intelligence"]["max_red_streak"].as_u64().unwrap() >= 6);
+    let digits = final_fc["digit_probabilities"].as_array().unwrap();
+    let even_sum: f64 = digits.iter().filter(|x| x["digit"].as_i64().unwrap() % 2 == 0).map(|x| x["probability"].as_f64().unwrap()).sum();
+    let odd_sum: f64 = digits.iter().filter(|x| x["digit"].as_i64().unwrap() % 2 != 0).map(|x| x["probability"].as_f64().unwrap()).sum();
+    let red_p = final_fc["adaptive_research"]["selected_prob_red"].as_f64().unwrap();
+    let green_p = final_fc["adaptive_research"]["selected_prob_green"].as_f64().unwrap();
+    assert!((even_sum - red_p).abs() < 1e-4);
+    assert!((odd_sum - green_p).abs() < 1e-4);
+    assert!((even_sum + odd_sum - 1.0).abs() < 1e-6);
+}

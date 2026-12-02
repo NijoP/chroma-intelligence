@@ -308,6 +308,7 @@ export interface StreakIntelligence {
   conditional_next_green_prob: number;
   comparable_streak_samples: number;
   streak_distribution: StreakBucketStats[];
+  streak_p_value?: number;
   streak_verdict: string;
 }
 
@@ -324,6 +325,68 @@ export interface ColorPatternStat {
   oos_samples: number;
   oos_accuracy: number;
   has_oos_edge: boolean;
+  raw_p_value?: number;
+  adjusted_p_value?: number;
+}
+
+export interface WindowColourAnalysis {
+  window_name: string;
+  sample_size: number;
+  red_count: number;
+  green_count: number;
+  red_pct: number;
+  green_pct: number;
+  current_streak_color: string;
+  current_streak_len: number;
+  longest_red_streak: number;
+  longest_green_streak: number;
+  rr_transitions: number;
+  rg_transitions: number;
+  gr_transitions: number;
+  gg_transitions: number;
+  conditional_next_red_prob: number;
+  conditional_next_green_prob: number;
+  ci_lower_red: number;
+  ci_upper_red: number;
+}
+
+export interface AdaptiveModelFamilyResult {
+  family_code: string;
+  model_id: string;
+  model_name: string;
+  description: string;
+  prob_red: number;
+  prob_green: number;
+  leading_pick: string;
+  oos_evaluated: number;
+  oos_hits: number;
+  oos_accuracy: number;
+  oos_brier: number;
+  oos_log_loss: number;
+  brier_skill_score: number;
+  dm_p_value: number;
+  is_selected: boolean;
+  validation_status: string;
+}
+
+export interface AdaptiveColourResearchSummary {
+  selected_family_code: string;
+  selected_model_id: string;
+  selected_model_name: string;
+  selected_prob_red: number;
+  selected_prob_green: number;
+  signal_tier: string;
+  is_near_equilibrium: boolean;
+  models_picking_red: number;
+  models_picking_green: number;
+  model_disagreement_ratio: number;
+  total_observations: number;
+  warmup_rounds: number;
+  oos_evaluated_rounds: number;
+  evaluation_population_note: string;
+  window_analyses: WindowColourAnalysis[];
+  model_families: AdaptiveModelFamilyResult[];
+  why_colour_reasons: string[];
 }
 
 export interface AlternatingPatternIntelligence {
@@ -469,6 +532,7 @@ export interface NextColourForecast {
   round_decision?: RoundDecisionStatus;
   self_improvement?: SelfImprovementReport;
   previous_prediction_diff?: PreviousPredictionDiff | null;
+  adaptive_research?: AdaptiveColourResearchSummary | null;
   verified_observation_count?: number;
   max_observed_round_id?: string;
   data_snapshot_version?: string;
