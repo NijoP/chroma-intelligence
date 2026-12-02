@@ -44,7 +44,7 @@ export const StatisticalModule: React.FC<StatsProps> = ({ stats }) => {
 
         <div className="hidden sm:flex items-center space-x-2 text-xs font-mono">
           <span className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300">
-            Significance Level: $\alpha = 0.05$
+            Significance Level: α = 0.05
           </span>
           <span className="px-2 py-1 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
             Wilson Score 95% CIs
@@ -197,7 +197,7 @@ export const StatisticalModule: React.FC<StatsProps> = ({ stats }) => {
             <div className="flex items-center space-x-2">
               <GitCommit className="w-4 h-4 text-emerald-400" />
               <span className="text-xs font-mono font-bold text-slate-200 uppercase">
-                1st-Order Color Transition Matrix $P(C_{"t+1"} \mid C_t)$
+                1st-Order Color Transition Matrix P(Cₜ₊₁ | Cₜ)
               </span>
             </div>
           </div>
@@ -341,7 +341,7 @@ export const StatisticalModule: React.FC<StatsProps> = ({ stats }) => {
             <div className="text-lg font-bold text-slate-100 mt-1">
               {stats.runs_test.expected_runs.toFixed(2)}
             </div>
-            <span className="text-[10px] text-slate-400">Under Null Hypothesis $H_0$</span>
+            <span className="text-[10px] text-slate-400">Under Null Hypothesis H₀</span>
           </div>
 
           <div className="bg-slate-950 p-3 rounded border border-slate-800">

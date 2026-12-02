@@ -585,8 +585,13 @@ fn empty_stats() -> StatsSummary {
     }
 }
 
-/// Compute causal Laplace/Dirichlet(1) smoothed 10-digit probabilities strictly from `history`.
+/// Compute causal Dirichlet(alpha) smoothed 10-digit probabilities strictly from `history`.
 pub fn causal_dirichlet_probs(history: &[Round]) -> ([f64; 10], [usize; 10], usize) {
+    causal_dirichlet_alpha_probs(history, 1.0)
+}
+
+/// Parametric Dirichlet(alpha) conjugate posterior predictive digit distribution strictly from `history`.
+pub fn causal_dirichlet_alpha_probs(history: &[Round], alpha: f64) -> ([f64; 10], [usize; 10], usize) {
     let mut counts = [0usize; 10];
     let mut valid = 0usize;
     for r in history {
@@ -599,9 +604,9 @@ pub fn causal_dirichlet_probs(history: &[Round]) -> ([f64; 10], [usize; 10], usi
     }
     let mut p_digits = [0.10f64; 10];
     if valid > 0 {
-        let denom = valid as f64 + 10.0;
+        let denom = valid as f64 + 10.0 * alpha;
         for d in 0..10 {
-            p_digits[d] = (counts[d] as f64 + 1.0) / denom;
+            p_digits[d] = (counts[d] as f64 + alpha) / denom;
         }
     }
     (p_digits, counts, valid)
@@ -664,16 +669,19 @@ fn indicator_brier_loss(p_red: f64, p_green: f64, p_violet: f64, r: &Round) -> f
     ((p_red - y_r).powi(2) + (p_green - y_g).powi(2) + (p_violet - y_v).powi(2)) / 3.0
 }
 
-fn paired_brier_p_value(baseline_brier: f64, model_brier: f64, test_len: usize) -> f64 {
-    if test_len < 2 {
+/// Two-sided paired Diebold-Mariano / Student-t large-sample Z-test on per-step loss differences `d_t = L_base - L_model`.
+fn paired_loss_dm_p_value(diffs: &[f64]) -> f64 {
+    let m = diffs.len();
+    if m < 2 {
         return 1.0;
     }
-    let diff = baseline_brier - model_brier;
-    let se = 0.25 / (test_len as f64).sqrt();
-    if se <= 0.0 {
+    let mean = diffs.iter().sum::<f64>() / m as f64;
+    let var = diffs.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / (m - 1) as f64;
+    let se = (var / m as f64).sqrt();
+    if se <= 1e-12 {
         return 1.0;
     }
-    let z = (diff / se).abs();
+    let z = (mean / se).abs();
     2.0 * (1.0 - standard_normal_cdf(z))
 }
 
@@ -703,12 +711,12 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
             .unwrap_or(1)
     );
 
-    // 1. BASELINE_UNIFORM MODEL (Reference Null Benchmark)
-    let baseline_preds: Vec<(f64, f64, f64)> = vec![(0.45, 0.45, 0.10); test_size];
+    // 1. BASELINE_NULL MODEL (Reference Null Benchmark in Overlapping 120% Indicator Space)
+    let baseline_preds: Vec<(f64, f64, f64)> = vec![(0.50, 0.50, 0.20); test_size];
     let baseline_brier = calc_brier_score(test_set, &baseline_preds);
     let baseline_log_loss = calc_log_loss(test_set, &baseline_preds);
     let baseline_acc = calc_accuracy(test_set, &baseline_preds);
-    let baseline_in_preds: Vec<(f64, f64, f64)> = vec![(0.45, 0.45, 0.10); train_size];
+    let baseline_in_preds: Vec<(f64, f64, f64)> = vec![(0.50, 0.50, 0.20); train_size];
     let baseline_in_brier = calc_brier_score(train_set, &baseline_in_preds);
 
     let mut results = Vec::new();
@@ -716,7 +724,7 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
     results.push(ModelEvaluation {
         model_id: "BASELINE_NULL".to_string(),
         model_name: "Reference Null Hypothesis (Uniform Prior)".to_string(),
-        description: "Benchmark null model assuming memoryless i.i.d. events: P(Red)=0.45, P(Green)=0.45, P(Violet)=0.10.".to_string(),
+        description: "Benchmark null model assuming memoryless i.i.d. digits: P(Red)=0.50, P(Green)=0.50, P(Violet)=0.20 (overlapping).".to_string(),
         is_baseline: true,
         sample_size: total,
         train_size,
@@ -731,57 +739,57 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
         validation_state: "REFERENCE_BENCHMARK".to_string(),
         current_prediction: Some(ModelPrediction {
             target_round_id: next_round_id.clone(),
-            prob_red: 0.45,
-            prob_green: 0.45,
-            prob_violet: 0.10,
-            predicted_color: "UNCERTAIN (0.45 / 0.45)".to_string(),
-            confidence_interval_95: (0.40, 0.50),
-            baseline_prob_red: 0.45,
-            baseline_prob_green: 0.45,
-            baseline_prob_violet: 0.10,
+            prob_red: 0.50,
+            prob_green: 0.50,
+            prob_violet: 0.20,
+            predicted_color: "UNCERTAIN (0.50 / 0.50)".to_string(),
+            confidence_interval_95: (0.45, 0.55),
+            baseline_prob_red: 0.50,
+            baseline_prob_green: 0.50,
+            baseline_prob_violet: 0.20,
         }),
         calibration: compute_calibration_buckets(test_set, &baseline_preds),
     });
 
-    // Helper closure for normalizing Red/Green/Violet onto 3-class simplex (sum = 1.0)
-    let to_simplex = |hist: &[Round]| -> (f64, f64, f64) {
-        let mut r_c = 1.0f64;
-        let mut g_c = 1.0f64;
-        let mut v_c = 1.0f64;
-        for r in hist {
-            if r.primary_color == "RED" {
-                r_c += 1.0;
-            } else if r.primary_color == "GREEN" {
-                g_c += 1.0;
-            }
-            if r.secondary_color.as_deref() == Some("VIOLET") {
-                v_c += 0.5;
-            }
-        }
-        let tot = r_c + g_c + v_c;
-        (r_c / tot, g_c / tot, v_c / tot)
+    // Helper for Diebold-Mariano paired per-step Brier p-value vs Baseline (0.50, 0.50, 0.20)
+    let dm_pval = |preds: &[(f64, f64, f64)]| -> f64 {
+        let diffs: Vec<f64> = test_set
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let (pr, pg, pv) = preds[i];
+                indicator_brier_loss(0.50, 0.50, 0.20, r) - indicator_brier_loss(pr, pg, pv, r)
+            })
+            .collect();
+        paired_loss_dm_p_value(&diffs)
     };
 
-    // 2. BAYESIAN CATEGORICAL DIRICHLET-MULTINOMIAL MODEL (strictly causal expanding window 0..t)
+    // Regularized Dirichlet(alpha=5) indicator projection (overlapping R+G+V = 1.20)
+    let bayes5_indicators = |hist: &[Round]| -> (f64, f64, f64) {
+        let (p_d, _, _) = causal_dirichlet_alpha_probs(hist, 5.0);
+        indicator_probs_from_digits(&p_d)
+    };
+
+    // 2. BAYESIAN DIRICHLET-MULTINOMIAL MODEL (alpha=5 shrinkage, expanding causal window 0..t)
     let mut bayes_preds = Vec::with_capacity(test_size);
     for t in train_size..total {
-        bayes_preds.push(to_simplex(&rounds[0..t]));
+        bayes_preds.push(bayes5_indicators(&rounds[0..t]));
     }
     let bayes_in_preds: Vec<(f64, f64, f64)> = (0..train_size)
-        .map(|t| if t == 0 { (0.45, 0.45, 0.10) } else { to_simplex(&rounds[0..t]) })
+        .map(|t| if t == 0 { (0.50, 0.50, 0.20) } else { bayes5_indicators(&rounds[0..t]) })
         .collect();
     let bayes_in_brier = calc_brier_score(train_set, &bayes_in_preds);
     let bayes_brier = calc_brier_score(test_set, &bayes_preds);
     let bayes_log_loss = calc_log_loss(test_set, &bayes_preds);
     let bayes_acc = calc_accuracy(test_set, &bayes_preds);
     let bayes_bss = if baseline_brier > 0.0 { 1.0 - (bayes_brier / baseline_brier) } else { 0.0 };
-    let bayes_pval = paired_brier_p_value(baseline_brier, bayes_brier, test_size);
-    let (p_b_red, p_b_green, p_b_violet) = to_simplex(rounds);
+    let bayes_pval = dm_pval(&bayes_preds);
+    let (p_b_red, p_b_green, p_b_violet) = bayes5_indicators(rounds);
 
     results.push(ModelEvaluation {
         model_id: "BAYESIAN_CATEGORICAL".to_string(),
-        model_name: "Bayesian Dirichlet-Multinomial Model".to_string(),
-        description: "Bayesian conjugate categorical model updated step-by-step with symmetric Dirichlet(1,1,1) prior over strictly prior rounds (0..t).".to_string(),
+        model_name: "Bayesian Dirichlet-Multinomial (alpha=5)".to_string(),
+        description: "Bayesian conjugate Dirichlet(5) shrinkage over digits [0..9] evaluated strictly causally in overlapping (R,G,V) indicator space.".to_string(),
         is_baseline: false,
         sample_size: total,
         train_size,
@@ -807,37 +815,31 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
             prob_violet: p_b_violet,
             predicted_color: if p_b_red >= p_b_green { "RED (Posterior Mean)".to_string() } else { "GREEN (Posterior Mean)".to_string() },
             confidence_interval_95: ((p_b_red - 0.05).max(0.0), (p_b_red + 0.05).min(1.0)),
-            baseline_prob_red: 0.45,
-            baseline_prob_green: 0.45,
-            baseline_prob_violet: 0.10,
+            baseline_prob_red: 0.50,
+            baseline_prob_green: 0.50,
+            baseline_prob_violet: 0.20,
         }),
         calibration: compute_calibration_buckets(test_set, &bayes_preds),
     });
 
-    // 3. 1ST-ORDER MARKOV MODEL (empirically fitted on 0..t history at every step t)
-    let markov_simplex = |hist: &[Round]| -> (f64, f64, f64) {
+    // 3. 1ST-ORDER MARKOV MODEL (empirically fitted on 0..t history in overlapping indicator space)
+    let markov_ind = |hist: &[Round]| -> (f64, f64, f64) {
         let p_d = causal_markov1_probs(hist);
-        let (pr, pg, pv) = indicator_probs_from_digits(&p_d);
-        let sum = pr + pg + pv;
-        if sum > 0.0 {
-            (pr / sum, pg / sum, pv / sum)
-        } else {
-            (0.45, 0.45, 0.10)
-        }
+        indicator_probs_from_digits(&p_d)
     };
     let markov_preds: Vec<(f64, f64, f64)> = (train_size..total)
-        .map(|t| markov_simplex(&rounds[0..t]))
+        .map(|t| markov_ind(&rounds[0..t]))
         .collect();
     let markov_in_preds: Vec<(f64, f64, f64)> = (0..train_size)
-        .map(|t| if t < 2 { (0.45, 0.45, 0.10) } else { markov_simplex(&rounds[0..t]) })
+        .map(|t| if t < 2 { (0.50, 0.50, 0.20) } else { markov_ind(&rounds[0..t]) })
         .collect();
     let markov_in_brier = calc_brier_score(train_set, &markov_in_preds);
     let markov_brier = calc_brier_score(test_set, &markov_preds);
     let markov_log_loss = calc_log_loss(test_set, &markov_preds);
     let markov_acc = calc_accuracy(test_set, &markov_preds);
     let markov_bss = if baseline_brier > 0.0 { 1.0 - (markov_brier / baseline_brier) } else { 0.0 };
-    let markov_pval = paired_brier_p_value(baseline_brier, markov_brier, test_size);
-    let (cur_m_red, cur_m_green, cur_m_violet) = markov_simplex(rounds);
+    let markov_pval = dm_pval(&markov_preds);
+    let (cur_m_red, cur_m_green, cur_m_violet) = markov_ind(rounds);
 
     results.push(ModelEvaluation {
         model_id: "MARKOV_FIRST_ORDER".to_string(),
@@ -868,9 +870,9 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
             prob_violet: cur_m_violet,
             predicted_color: if cur_m_red >= cur_m_green { "RED (Markov Prior)".to_string() } else { "GREEN (Markov Prior)".to_string() },
             confidence_interval_95: ((cur_m_red - 0.05).max(0.0), (cur_m_red + 0.05).min(1.0)),
-            baseline_prob_red: 0.45,
-            baseline_prob_green: 0.45,
-            baseline_prob_violet: 0.10,
+            baseline_prob_red: 0.50,
+            baseline_prob_green: 0.50,
+            baseline_prob_violet: 0.20,
         }),
         calibration: compute_calibration_buckets(test_set, &markov_preds),
     });
@@ -879,23 +881,23 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
     let reversion_for_history = |hist: &[Round]| -> (f64, f64, f64) {
         let prev_color = hist.last().map(|r| r.primary_color.as_str()).unwrap_or("RED");
         if prev_color == "RED" {
-            (0.35, 0.55, 0.10)
+            (0.40, 0.60, 0.20)
         } else {
-            (0.55, 0.35, 0.10)
+            (0.60, 0.40, 0.20)
         }
     };
     let reversion_preds: Vec<(f64, f64, f64)> = (train_size..total)
         .map(|t| reversion_for_history(&rounds[0..t]))
         .collect();
     let rev_in_preds: Vec<(f64, f64, f64)> = (0..train_size)
-        .map(|t| if t == 0 { (0.45, 0.45, 0.10) } else { reversion_for_history(&rounds[0..t]) })
+        .map(|t| if t == 0 { (0.50, 0.50, 0.20) } else { reversion_for_history(&rounds[0..t]) })
         .collect();
     let rev_in_brier = calc_brier_score(train_set, &rev_in_preds);
     let rev_brier = calc_brier_score(test_set, &reversion_preds);
     let rev_log_loss = calc_log_loss(test_set, &reversion_preds);
     let rev_acc = calc_accuracy(test_set, &reversion_preds);
     let rev_bss = if baseline_brier > 0.0 { 1.0 - (rev_brier / baseline_brier) } else { 0.0 };
-    let rev_pval = paired_brier_p_value(baseline_brier, rev_brier, test_size);
+    let rev_pval = dm_pval(&reversion_preds);
     let (cur_rev_r, cur_rev_g, cur_rev_v) = reversion_for_history(rounds);
 
     results.push(ModelEvaluation {
@@ -925,9 +927,9 @@ pub fn evaluate_models(rounds: &[Round]) -> Vec<ModelEvaluation> {
             prob_violet: cur_rev_v,
             predicted_color: if cur_rev_r >= cur_rev_g { "RED (Heuristic)".to_string() } else { "GREEN (Heuristic)".to_string() },
             confidence_interval_95: ((cur_rev_r - 0.05).max(0.0), (cur_rev_g + 0.05).min(1.0)),
-            baseline_prob_red: 0.45,
-            baseline_prob_green: 0.45,
-            baseline_prob_violet: 0.10,
+            baseline_prob_red: 0.50,
+            baseline_prob_green: 0.50,
+            baseline_prob_violet: 0.20,
         }),
         calibration: compute_calibration_buckets(test_set, &reversion_preds),
     });
@@ -939,11 +941,7 @@ fn calc_brier_score(rounds: &[Round], preds: &[(f64, f64, f64)]) -> f64 {
     let mut sum_sq = 0.0;
     for (i, r) in rounds.iter().enumerate() {
         let (pr, pg, pv) = preds[i];
-        let yr = if r.primary_color == "RED" { 1.0 } else { 0.0 };
-        let yg = if r.primary_color == "GREEN" { 1.0 } else { 0.0 };
-        let yv = if r.secondary_color.as_deref() == Some("VIOLET") || r.primary_color == "VIOLET" { 1.0 } else { 0.0 };
-
-        sum_sq += (pr - yr).powi(2) + (pg - yg).powi(2) + (pv - yv).powi(2);
+        sum_sq += indicator_brier_loss(pr, pg, pv, r);
     }
     sum_sq / rounds.len() as f64
 }
@@ -951,14 +949,8 @@ fn calc_brier_score(rounds: &[Round], preds: &[(f64, f64, f64)]) -> f64 {
 fn calc_log_loss(rounds: &[Round], preds: &[(f64, f64, f64)]) -> f64 {
     let mut sum_loss = 0.0;
     for (i, r) in rounds.iter().enumerate() {
-        let (pr, pg, pv) = preds[i];
-        let p_actual = if r.primary_color == "RED" {
-            pr
-        } else if r.primary_color == "GREEN" {
-            pg
-        } else {
-            pv
-        };
+        let (pr, pg, _) = preds[i];
+        let p_actual = if r.primary_color == "RED" { pr } else { pg };
         sum_loss += -(p_actual.max(1e-12)).ln();
     }
     sum_loss / rounds.len() as f64
@@ -967,14 +959,8 @@ fn calc_log_loss(rounds: &[Round], preds: &[(f64, f64, f64)]) -> f64 {
 fn calc_accuracy(rounds: &[Round], preds: &[(f64, f64, f64)]) -> f64 {
     let mut correct = 0usize;
     for (i, r) in rounds.iter().enumerate() {
-        let (pr, pg, pv) = preds[i];
-        let predicted = if pr >= pg && pr >= pv {
-            "RED"
-        } else if pg >= pr && pg >= pv {
-            "GREEN"
-        } else {
-            "VIOLET"
-        };
+        let (pr, pg, _) = preds[i];
+        let predicted = if pr >= pg { "RED" } else { "GREEN" };
         if predicted == r.primary_color {
             correct += 1;
         }
@@ -1061,8 +1047,8 @@ pub fn compute_next_colour_forecast(
     let total = rounds.len();
     let now = chrono::Utc::now().timestamp_millis();
 
-    // 1. Causal digit counts & Bayesian smoothed 10-digit probabilities from available history
-    let (p_digits, digit_counts, valid_digits) = causal_dirichlet_probs(rounds);
+    // 1. Causal digit counts & regularized Bayesian Dirichlet(alpha=5) 10-digit probabilities from available history
+    let (p_digits, digit_counts, valid_digits) = causal_dirichlet_alpha_probs(rounds, 5.0);
     let n_float = valid_digits as f64;
     let mut digit_probabilities = Vec::with_capacity(10);
 
@@ -1434,13 +1420,13 @@ pub fn compute_advanced_optimization(
             desc: "Reference null hypothesis: memoryless i.i.d. draws with P(d)=0.10, P(R)=0.50, P(G)=0.50, P(V)=0.20.",
         },
         ModelDef {
-            id: "EMPIRICAL_FREQUENCY",
-            name: "Empirical Frequency Estimator",
-            desc: "Historical cumulative discrete frequency estimator with symmetric Laplace smoothing.",
+            id: "DIRICHLET_SHRINKAGE_5",
+            name: "Bayesian Dirichlet Shrinkage (alpha=5)",
+            desc: "Regularized conjugate Dirichlet(alpha=5) prior (pseudo-count 50) balancing sample evidence with uniform prior.",
         },
         ModelDef {
             id: "BAYESIAN_DIRICHLET",
-            name: "Bayesian Dirichlet-Multinomial",
+            name: "Bayesian Dirichlet-Multinomial (alpha=1)",
             desc: "Conjugate Dirichlet(1) prior updated continuously over past historical draws.",
         },
         ModelDef {
@@ -1461,7 +1447,7 @@ pub fn compute_advanced_optimization(
         ModelDef {
             id: "EWMA_DECAY",
             name: "Exponentially Weighted Moving Average",
-            desc: "Decaying memory estimator (lambda=0.95) prioritizing recent rounds over distant past.",
+            desc: "Decaying memory estimator (lambda=0.98) prioritizing recent rounds while controlling variance.",
         },
         ModelDef {
             id: "ENSEMBLE_OPTIMAL",
@@ -1483,6 +1469,7 @@ pub fn compute_advanced_optimization(
     let mut top2_hits = vec![0usize; num_models];
     let mut brier_sums = vec![0.0f64; num_models];
     let mut log_loss_sums = vec![0.0f64; num_models];
+    let mut per_step_brier: Vec<Vec<f64>> = vec![Vec::with_capacity(test_m); num_models];
 
     // Confusion matrix for Red/Green (Positive = RED)
     let mut rg_tp = vec![0usize; num_models];
@@ -1552,10 +1539,10 @@ pub fn compute_advanced_optimization(
             r20_counts[r.digit.unwrap() as usize] += 1;
         }
 
-        // EWMA counts
+        // EWMA counts (lambda=0.98 for variance control)
         let mut ewma_weights = [0.0f64; 10];
         let mut ewma_sum = 0.0f64;
-        let lambda = 0.95f64;
+        let lambda = 0.98f64;
         let mut cur_weight = 1.0f64;
         for r in history.iter().rev() {
             let d = r.digit.unwrap() as usize;
@@ -1573,10 +1560,10 @@ pub fn compute_advanced_optimization(
                     p_d = [0.10f64; 10];
                 }
                 1 => {
-                    // EMPIRICAL_FREQUENCY (Laplace)
-                    let total_c = t as f64 + 10.0;
+                    // DIRICHLET_SHRINKAGE_5 (conjugate Dirichlet alpha=5.0)
+                    let total_c = t as f64 + 50.0;
                     for d in 0..10 {
-                        p_d[d] = (hist_digit_counts[d] as f64 + 1.0) / total_c;
+                        p_d[d] = (hist_digit_counts[d] as f64 + 5.0) / total_c;
                     }
                 }
                 2 => {
@@ -1689,6 +1676,7 @@ pub fn compute_advanced_optimization(
             // 4. Scoring: Brier & Log-Loss
             let bs = ((p_red - y_r).powi(2) + (p_green - y_g).powi(2) + (p_violet - y_v).powi(2)) / 3.0f64;
             brier_sums[m_idx] += bs;
+            per_step_brier[m_idx].push(bs);
             fold_brier[m_idx][fold_idx] += bs;
 
             let true_digit_prob = p_d[true_d as usize].max(1e-6);
@@ -1769,10 +1757,17 @@ pub fn compute_advanced_optimization(
         let spec_v = if vtn + vfp > 0 { vtn as f64 / (vtn + vfp) as f64 } else { 1.0 };
         let balanced_v_acc = (rec_v + spec_v) / 2.0;
 
-        // Statistical significance p-value vs baseline (Paired Z-score approximation)
-        let diff_brier = baseline_brier - avg_brier;
-        let z_stat = diff_brier / (0.25 / m_float.sqrt());
-        let p_val = 2.0 * (1.0 - standard_normal_cdf(z_stat.abs()));
+        // Statistical significance p-value vs baseline (Genuine per-step paired Diebold-Mariano Z-test)
+        let diffs: Vec<f64> = per_step_brier[0]
+            .iter()
+            .zip(per_step_brier[m_idx].iter())
+            .map(|(b0, bm)| b0 - bm)
+            .collect();
+        let p_val = if m_idx == 0 {
+            1.0
+        } else {
+            paired_loss_dm_p_value(&diffs)
+        };
 
         // Model Status Determination
         let (status, badge_color) = if m_idx == 0 {
@@ -1942,7 +1937,7 @@ pub fn compute_advanced_optimization(
     let last_color = &last_round.primary_color;
 
     let owned_rounds: Vec<Round> = valid_rounds.iter().map(|&r| r.clone()).collect();
-    let (next_d_probs, _, _) = causal_dirichlet_probs(&owned_rounds);
+    let (next_d_probs, _, _) = causal_dirichlet_alpha_probs(&owned_rounds, 5.0);
     let (p_red_emp, p_green_emp, _) = indicator_probs_from_digits(&next_d_probs);
     let m1_next_d = causal_markov1_probs(&owned_rounds);
     let (m1_r_next, m1_g_next, _) = indicator_probs_from_digits(&m1_next_d);

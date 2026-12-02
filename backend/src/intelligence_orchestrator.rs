@@ -34,11 +34,15 @@ impl IntelligenceOrchestrator {
         let advanced = compute_advanced_optimization(rounds, active_betting_round_id);
         let top_model = advanced.models_ranked.first();
 
-        // 3. Evaluate Walk-Forward Validation Status:
-        // On non-empty live streams, ALWAYS preserve the computed empirical RED/GREEN directional pick
-        // so every betting round receives a definite forecast, while transparently flagging BSS <= 0.
+        // 3. Evaluate Genuine Walk-Forward Statistical Validity (True Paired DM p-value & OOS BSS):
+        // Always retain empirical RED/GREEN directional pick on non-empty live streams, while
+        // flagging `baseline_retained = true` whenever OOS improvement fails statistical validation (BSS <= 0 or DM p >= 0.05).
         let is_model_degraded = match top_model {
-            Some(m) => m.brier_skill_score <= 0.0 || m.status == "DEGRADED",
+            Some(m) => {
+                m.brier_skill_score <= 0.0
+                    || m.statistical_significance_p >= 0.05
+                    || m.status == "DEGRADED"
+            }
             None => true,
         };
 
@@ -68,24 +72,31 @@ impl IntelligenceOrchestrator {
             forecast.baseline_retained = true;
             let m_name = top_model
                 .map(|m| m.model_name.clone())
-                .unwrap_or_else(|| "Bayesian Dirichlet-Multinomial (Empirical)".to_string());
+                .unwrap_or_else(|| "Bayesian Dirichlet Shrinkage (alpha=5)".to_string());
             let m_bss = top_model.map(|m| m.brier_skill_score).unwrap_or(0.0);
+            let m_p = top_model.map(|m| m.statistical_significance_p).unwrap_or(1.0);
             forecast.selected_model_name = m_name;
             forecast.confidence_label = format!(
-                "Empirical Directional Pick (BSS: {:+.2}% vs Null)",
-                m_bss * 100.0
+                "Empirical Estimate — Not Validated vs Null (BSS: {:+.2}%, DM p = {:.3})",
+                m_bss * 100.0,
+                m_p
             );
-            forecast.research_intelligence_state = "EMPIRICAL_DIRECTIONAL_LOW_BSS".to_string();
+            forecast.research_intelligence_state = "EMPIRICAL_DIRECTIONAL_UNVALIDATED".to_string();
             forecast.status_badge_color = "YELLOW".to_string();
-            forecast.status_explanation = "Directional prediction active from empirical Bayesian/Markov frequencies; walk-forward skill score is <= 0 on current holdout.".to_string();
+            forecast.status_explanation = format!(
+                "Empirical Dirichlet(alpha=5) estimate active (OOS BSS {:+.2}%), but Diebold-Mariano p = {:.3} (>= 0.05) and multiple-testing checks do not prove predictive edge over random baseline.",
+                m_bss * 100.0,
+                m_p
+            );
         } else {
             forecast.baseline_retained = false;
             let m_name = top_model
                 .map(|m| m.model_name.clone())
-                .unwrap_or_else(|| "Ensemble Mixture (Stacking)".to_string());
+                .unwrap_or_else(|| "Bayesian Dirichlet Shrinkage (alpha=5)".to_string());
             let m_bss = top_model.map(|m| m.brier_skill_score).unwrap_or(0.0);
+            let m_p = top_model.map(|m| m.statistical_significance_p).unwrap_or(1.0);
             forecast.selected_model_name = m_name;
-            forecast.confidence_label = format!("Calibrated BSS: +{:.2}% vs Null (95% CI)", m_bss * 100.0);
+            forecast.confidence_label = format!("Validated Out-of-Sample (BSS: +{:.2}%, DM p = {:.4})", m_bss * 100.0, m_p);
             forecast.research_intelligence_state = "LIVE_DIRECTIONAL_SIGNAL".to_string();
             forecast.status_badge_color = "GREEN".to_string();
         }
@@ -218,12 +229,16 @@ impl IntelligenceOrchestrator {
             .get_research_rounds(300)
             .unwrap_or_else(|_| (Vec::new(), "NO_LIVE_DATA".to_string()));
 
-        // Step 2: Validate source and chronological order
+        // Step 2: Validate source and chronological order (timestamp primary, numeric round_id tie-break)
         let mut valid_rounds: Vec<Round> = raw_rounds
             .into_iter()
             .filter(|r| r.digit.map(|d| (0..=9).contains(&d)).unwrap_or(false))
             .collect();
-        valid_rounds.sort_by(|a, b| a.round_id.cmp(&b.round_id));
+        valid_rounds.sort_by(|a, b| {
+            a.observation_ts
+                .cmp(&b.observation_ts)
+                .then_with(|| a.round_id.parse::<i64>().unwrap_or(0).cmp(&b.round_id.parse::<i64>().unwrap_or(0)))
+        });
 
         // Step 3: Identify next eligible target round
         let target_round_id = match target_round_override {

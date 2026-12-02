@@ -49,8 +49,8 @@ export const ModelResearchModule: React.FC<ModelResearchProps> = ({ models, pape
             In accordance with the Master Engineering Specification, no model may be considered
             useful simply because it fits historical results. Every candidate algorithm is tested on
             a strictly chronological holdout split against a theoretical Null Hypothesis baseline.
-            Zero models have demonstrated statistically significant positive skill out-of-sample ($p
-            \ge 0.05$). Never convert experimental estimates into real-money wagering.
+            Zero models have demonstrated statistically significant positive skill out-of-sample (p ≥ 0.05
+            via paired Diebold-Mariano test). Never convert experimental estimates into real-money wagering.
           </p>
         </div>
       </div>
@@ -80,8 +80,16 @@ export const ModelResearchModule: React.FC<ModelResearchProps> = ({ models, pape
                     NULL BENCHMARK
                   </span>
                 ) : (
-                  <span className="px-1.5 py-0.5 rounded bg-red-500/10 text-red-400 text-[10px] border border-red-500/20">
-                    {m.validation_state === "UNDERPERFORMING_BASELINE" ? "DEGRADED" : "UNVALIDATED"}
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                    m.validation_state === "EXPERIMENTALLY_VALIDATED"
+                      ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                      : "bg-red-500/10 text-red-400 border-red-500/20"
+                  }`}>
+                    {m.validation_state === "EXPERIMENTALLY_VALIDATED"
+                      ? "VALIDATED"
+                      : m.validation_state === "UNDERPERFORMING_BASELINE"
+                      ? "DEGRADED"
+                      : "UNVALIDATED"}
                   </span>
                 )}
               </div>

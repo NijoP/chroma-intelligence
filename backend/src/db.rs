@@ -841,6 +841,8 @@ impl Database {
                     actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
                     error_diagnosis, evaluation_ts, created_at
              FROM prediction_snapshots
+             WHERE max_observed_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
+               AND target_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
              ORDER BY creation_ts DESC
              LIMIT ?1",
         )?;
@@ -980,14 +982,26 @@ impl Database {
 
     pub fn count_prediction_snapshots(&self) -> Result<(usize, usize, usize)> {
         let conn = self.conn.lock().unwrap();
-        let total: i64 = conn.query_row("SELECT count(*) FROM prediction_snapshots", [], |r| r.get(0))?;
+        let total: i64 = conn.query_row(
+            "SELECT count(*) FROM prediction_snapshots
+             WHERE max_observed_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
+               AND target_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')",
+            [],
+            |r| r.get(0),
+        )?;
         let pending: i64 = conn.query_row(
-            "SELECT count(*) FROM prediction_snapshots WHERE status = 'PENDING'",
+            "SELECT count(*) FROM prediction_snapshots
+             WHERE status = 'PENDING'
+               AND max_observed_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
+               AND target_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')",
             [],
             |r| r.get(0),
         )?;
         let settled: i64 = conn.query_row(
-            "SELECT count(*) FROM prediction_snapshots WHERE status = 'SETTLED'",
+            "SELECT count(*) FROM prediction_snapshots
+             WHERE status = 'SETTLED'
+               AND max_observed_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
+               AND target_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')",
             [],
             |r| r.get(0),
         )?;
@@ -1019,6 +1033,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT id, round_id, memory_type, headline, detail_json, brier_impact, timestamp
              FROM research_memory
+             WHERE round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
              ORDER BY timestamp DESC
              LIMIT ?1",
         )?;
@@ -1042,7 +1057,12 @@ impl Database {
 
     pub fn count_research_memories(&self) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
-        let count: i64 = conn.query_row("SELECT count(*) FROM research_memory", [], |r| r.get(0))?;
+        let count: i64 = conn.query_row(
+            "SELECT count(*) FROM research_memory
+             WHERE round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(count as usize)
     }
 

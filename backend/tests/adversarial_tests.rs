@@ -665,3 +665,55 @@ async fn adv_09_always_predicts_red_or_green_on_every_live_round() {
         }
     }
 }
+
+#[test]
+fn adv_10_diebold_mariano_overlapping_space_and_memory_partition_isolation() {
+    // 1. Overlapping space validation in evaluate_models() (0.50, 0.50, 0.20)
+    let mut seq = Vec::new();
+    for i in 0..80 {
+        seq.push(make_round(&format!("2026120200{:03}", i + 1), (i % 10) as i32, "1xbet-live-bridge", "LIVE_WEB_OBSERVED"));
+    }
+    let evals = evaluate_models(&seq);
+    assert!(!evals.is_empty());
+    let null_m = evals.iter().find(|m| m.model_id == "BASELINE_NULL").unwrap();
+    let pred_null = null_m.current_prediction.as_ref().unwrap();
+    assert_eq!(pred_null.prob_red, 0.50);
+    assert_eq!(pred_null.prob_green, 0.50);
+    assert_eq!(pred_null.prob_violet, 0.20);
+    for m in &evals {
+        assert!(m.p_value_vs_baseline.is_finite() && (0.0..=1.0).contains(&m.p_value_vs_baseline));
+    }
+
+    // 2. Research Memory & Prediction Snapshot partition isolation
+    let db = Database::new(":memory:").unwrap();
+    let sim_r = make_round("SIM_ROUND_01", 2, "synthetic-simulator", "SIMULATED_TEST");
+    let live_r = make_round("376134963204693", 1, "1xbet-live-bridge", "LIVE_WEB_OBSERVED");
+    db.insert_round(&sim_r, "Sim seed", "TEST").unwrap();
+    db.insert_round(&live_r, "Live observation", "BRIDGE").unwrap();
+
+    db.insert_research_memory(&chroma_backend::models::ResearchMemoryEntry {
+        id: "MEM_SIM_01".to_string(),
+        round_id: "SIM_ROUND_01".to_string(),
+        memory_type: "FAILURE_DIAGNOSIS".to_string(),
+        headline: "Simulated memory must be isolated".to_string(),
+        detail_json: "{}".to_string(),
+        brier_impact: Some(0.25),
+        timestamp: 1000,
+    })
+    .unwrap();
+    db.insert_research_memory(&chroma_backend::models::ResearchMemoryEntry {
+        id: "MEM_LIVE_01".to_string(),
+        round_id: "376134963204693".to_string(),
+        memory_type: "SUCCESS_ANALYSIS".to_string(),
+        headline: "Live round settlement".to_string(),
+        detail_json: "{}".to_string(),
+        brier_impact: Some(0.18),
+        timestamp: 2000,
+    })
+    .unwrap();
+
+    let memories = db.get_research_memories(50).unwrap();
+    assert_eq!(memories.len(), 1, "Simulated memories must never leak into live Research Memory");
+    assert_eq!(memories[0].round_id, "376134963204693");
+    assert_eq!(db.count_research_memories().unwrap(), 1);
+}
