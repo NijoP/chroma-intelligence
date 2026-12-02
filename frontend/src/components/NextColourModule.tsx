@@ -417,16 +417,18 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           </div>
         </div>
 
-        {/* Degraded Model Honest Notification */}
-        {isModelDegraded && !isNoLiveData && (
+        {/* Low Walk-Forward Skill / Early Calibration Disclosure */}
+        {(isModelDegraded || isInsufficientData) && !isNoLiveData && (
           <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs font-mono flex items-start space-x-3">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <span className="font-bold block uppercase tracking-wider text-[11px]">
-                Honest Model Notification — Baseline Retained
+                {isInsufficientData
+                  ? `Early Calibration Estimate (${liveCount}/10 Rounds) — Directional Pick Active`
+                  : "Empirical Directional Pick Active (Low Walk-Forward BSS)"}
               </span>
               <p className="text-slate-300 leading-relaxed text-[11px]">
-                Experimental prediction models performed worse than or equal to the 50.0% null benchmark (Brier Skill Score ≤ 0). Per scientific research integrity standards, the system retains the 50/50 uniform Bayesian baseline with zero manufactured directional edge.
+                {forecast.status_explanation}
               </p>
             </div>
           </div>
@@ -474,18 +476,6 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             <span className="text-xs font-mono text-slate-400">
               {roundState?.sync_error_details || "Host verification failed"}
             </span>
-          </div>
-        ) : isInsufficientData ? (
-          <div className="p-8 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-center space-y-3">
-            <div className="inline-flex p-3 rounded-xl bg-amber-500/20 text-amber-300">
-              <Clock className="w-8 h-8 text-amber-400" />
-            </div>
-            <h3 className="text-xl font-black font-mono text-amber-200">
-              INSUFFICIENT LIVE OBSERVATIONS ({liveCount}/10 ROUNDS)
-            </h3>
-            <p className="text-xs font-mono text-slate-300 max-w-xl mx-auto leading-relaxed">
-              Minimum 10 verified live observations required before evaluating walk-forward models. Retaining theoretical Bayesian null baseline.
-            </p>
           </div>
         ) : (
           <div className="p-8 rounded-2xl bg-slate-950/80 border border-slate-800/90 text-center space-y-3 relative overflow-hidden shadow-inner">

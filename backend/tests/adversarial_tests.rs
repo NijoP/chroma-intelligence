@@ -618,3 +618,50 @@ async fn adv_08_empirical_cycle_countdown_sparse_reconciliation_and_heartbeat() 
     .await;
     assert_eq!(bad_code, 403);
 }
+
+#[tokio::test]
+async fn adv_09_always_predicts_red_or_green_on_every_live_round() {
+    let (addr, state) = spawn_test_server().await;
+
+    // Seed 20 perfectly balanced 50/50 RED/GREEN rounds (0,1,2,3...) to force tie-breaking,
+    // plus verify N=1, N=2, and N=20 all produce a concrete RED or GREEN forecast & frozen snapshot.
+    for i in 1..=20 {
+        let round_id = format!("{}", 376134937204500_i64 + i * 3);
+        let digit = (i % 10) as i32;
+        let (code, _) = send_http(
+            addr,
+            "POST",
+            "/api/observation/sync",
+            Some(json!({
+                "event_name": "ROUND_SETTLED",
+                "round_id": round_id,
+                "digit": digit,
+                "raw_data": { "origin": "https://1x-bet-indian.com" },
+                "client_ts": chrono::Utc::now().timestamp_millis()
+            })),
+        )
+        .await;
+        assert_eq!(code, 200);
+
+        if i == 1 || i == 5 || i == 20 {
+            let (f_code, f_body) = send_http(addr, "GET", "/api/forecast/next", None).await;
+            assert_eq!(f_code, 200);
+            let pick = f_body["leading_estimate"].as_str().unwrap_or("");
+            assert!(
+                pick == "RED" || pick == "GREEN",
+                "Round N={} must ALWAYS predict RED or GREEN, got {:?}",
+                i,
+                pick
+            );
+            assert!(
+                state
+                    .db
+                    .get_latest_pending_prediction()
+                    .unwrap()
+                    .is_some(),
+                "Expected frozen pending prediction at N={}",
+                i
+            );
+        }
+    }
+}

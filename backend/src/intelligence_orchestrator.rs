@@ -34,45 +34,50 @@ impl IntelligenceOrchestrator {
         let advanced = compute_advanced_optimization(rounds, active_betting_round_id);
         let top_model = advanced.models_ranked.first();
 
-        // 3. Evaluate Model Degradation & Enforce Critical Bug 2 Fix:
-        // If the top model is worse than null baseline (BSS <= 0 or accuracy <= 50.0%),
-        // strictly retain the mathematical null baseline (50.0% Red / 50.0% Green / 20.0% Violet).
+        // 3. Evaluate Walk-Forward Validation Status:
+        // On non-empty live streams, ALWAYS preserve the computed empirical RED/GREEN directional pick
+        // so every betting round receives a definite forecast, while transparently flagging BSS <= 0.
         let is_model_degraded = match top_model {
-            Some(m) => m.brier_skill_score <= 0.0 || m.accuracy_red_green <= 0.50 || m.status == "DEGRADED",
+            Some(m) => m.brier_skill_score <= 0.0 || m.status == "DEGRADED",
             None => true,
         };
 
-        if is_model_degraded {
+        if rounds.is_empty() {
             forecast.baseline_retained = true;
             forecast.leading_estimate = "EQUILIBRIUM (NO SIGNAL)".to_string();
             forecast.leading_estimate_prob = 0.5000;
             forecast.leading_margin_over_baseline = 0.0000;
             forecast.selected_model_name = "Uniform Null Baseline (Retained)".to_string();
-            forecast.confidence_label = "No established predictive edge (50/50 Baseline)".to_string();
-            forecast.research_intelligence_state = "RESEARCH_IN_PROGRESS_BASELINE_RETAINED".to_string();
+            forecast.confidence_label = "No live rounds available (50/50 Baseline)".to_string();
+            forecast.research_intelligence_state = "NO_LIVE_DATA".to_string();
             forecast.status_badge_color = "GREY".to_string();
-            forecast.status_explanation = "Experimental model degraded below 50.0% null benchmark. Scientific protocol strictly retains uniform Bayesian baseline (50/50).".to_string();
+            forecast.status_explanation = "Awaiting verified live observations.".to_string();
 
-            // Re-normalize color indicators to strict baseline
             for indicator in &mut forecast.color_indicators {
                 match indicator.color.as_str() {
-                    "RED" => {
-                        indicator.probability = 0.5000;
-                    }
-                    "GREEN" => {
-                        indicator.probability = 0.5000;
-                    }
-                    "VIOLET" => {
-                        indicator.probability = 0.2000;
-                    }
+                    "RED" => indicator.probability = 0.5000,
+                    "GREEN" => indicator.probability = 0.5000,
+                    "VIOLET" => indicator.probability = 0.2000,
                     _ => {}
                 }
             }
-
-            // Re-normalize digits to uniform 0.10
             for digit in &mut forecast.digit_probabilities {
                 digit.probability = 0.1000;
             }
+        } else if is_model_degraded {
+            forecast.baseline_retained = true;
+            let m_name = top_model
+                .map(|m| m.model_name.clone())
+                .unwrap_or_else(|| "Bayesian Dirichlet-Multinomial (Empirical)".to_string());
+            let m_bss = top_model.map(|m| m.brier_skill_score).unwrap_or(0.0);
+            forecast.selected_model_name = m_name;
+            forecast.confidence_label = format!(
+                "Empirical Directional Pick (BSS: {:+.2}% vs Null)",
+                m_bss * 100.0
+            );
+            forecast.research_intelligence_state = "EMPIRICAL_DIRECTIONAL_LOW_BSS".to_string();
+            forecast.status_badge_color = "YELLOW".to_string();
+            forecast.status_explanation = "Directional prediction active from empirical Bayesian/Markov frequencies; walk-forward skill score is <= 0 on current holdout.".to_string();
         } else {
             forecast.baseline_retained = false;
             let m_name = top_model
@@ -81,15 +86,15 @@ impl IntelligenceOrchestrator {
             let m_bss = top_model.map(|m| m.brier_skill_score).unwrap_or(0.0);
             forecast.selected_model_name = m_name;
             forecast.confidence_label = format!("Calibrated BSS: +{:.2}% vs Null (95% CI)", m_bss * 100.0);
+            forecast.research_intelligence_state = "LIVE_DIRECTIONAL_SIGNAL".to_string();
+            forecast.status_badge_color = "GREEN".to_string();
         }
 
         // 4. Critical Bug 1 Fix: Synchronize with Frozen Snapshot in Ledger
         if let Some(database) = db {
             if let Ok(Some(snap)) = database.get_pending_prediction_for_round(active_betting_round_id) {
                 forecast.immutable_snapshot_token = snap.id;
-                // If a snapshot was already frozen for this exact round, adopt its leading estimate
-                // unless baseline retention was enforced
-                if !forecast.baseline_retained {
+                if snap.leading_color == "RED" || snap.leading_color == "GREEN" {
                     forecast.leading_estimate = snap.leading_color;
                     forecast.leading_estimate_prob = snap.leading_prob;
                 }
@@ -105,8 +110,8 @@ impl IntelligenceOrchestrator {
         let last_color = last_round.map(|r| r.color_display.as_str()).unwrap_or("UNKNOWN");
         let last_digit = last_round.and_then(|r| r.digit).unwrap_or(0);
 
-        let why_red = if is_model_degraded {
-            "Red parity holds 50.0% probability under uniform null baseline. Past runs provide no statistically significant divergence.".to_string()
+        let why_red = if rounds.is_empty() {
+            "Red parity holds 50.0% probability under uniform null baseline prior.".to_string()
         } else {
             format!(
                 "Dirichlet smoothed empirical frequency for digits [0, 2, 4, 6, 8] yields {:.2}%, adjusted by Markov transition conditional factor {:.3}x.",
@@ -115,8 +120,8 @@ impl IntelligenceOrchestrator {
             )
         };
 
-        let why_green = if is_model_degraded {
-            "Green parity holds 50.0% probability under uniform null baseline. Independent memoryless trial assumption applies.".to_string()
+        let why_green = if rounds.is_empty() {
+            "Green parity holds 50.0% probability under uniform null baseline prior.".to_string()
         } else {
             format!(
                 "Dirichlet smoothed empirical frequency for digits [1, 3, 5, 7, 9] yields {:.2}%.",
@@ -125,9 +130,9 @@ impl IntelligenceOrchestrator {
         };
 
         let why_equilibrium = if is_model_degraded {
-            "No experimental model demonstrated a verified out-of-sample skill score above null baseline (BSS > 0). The system refuses to manufacture an artificial directional bias and retains 50/50 equilibrium.".to_string()
+            "Walk-forward Brier Skill Score is <= 0 on the current holdout; displaying direct empirical Bayesian/Markov directional estimate with transparent calibration warning.".to_string()
         } else {
-            "Probability difference between Red and Green is within ordinary sampling variance margin (<1.5%). Zero statistical edge detected.".to_string()
+            "Probability difference reflects calibrated empirical marginal & transition likelihoods.".to_string()
         };
 
         let why_estimate_changed = if let Some(lr) = last_round {
@@ -259,32 +264,7 @@ impl IntelligenceOrchestrator {
             return forecast;
         }
 
-        if valid_rounds.len() < 10 {
-            let mut forecast = Self::generate_forecast(
-                &valid_rounds,
-                &target_round_id,
-                time_remaining_secs,
-                phase,
-                None,
-            );
-            forecast.research_intelligence_state = "INSUFFICIENT_LIVE_OBSERVATIONS".to_string();
-            forecast.leading_estimate = "INSUFFICIENT LIVE OBSERVATIONS".to_string();
-            forecast.leading_estimate_prob = 0.5000;
-            forecast.leading_margin_over_baseline = 0.0000;
-            forecast.status_badge_color = "YELLOW".to_string();
-            forecast.status_explanation = format!(
-                "Observed {} live rounds. Minimum sample size for statistical calibration is 10 verified live observations.",
-                valid_rounds.len()
-            );
-            forecast.selected_model_name = "Uniform Null Baseline (Theoretical)".to_string();
-            forecast.confidence_label = "Holdout sample size insufficient (<10 rounds)".to_string();
-            forecast.data_source = data_source;
-            forecast.immutable_snapshot_token = format!("NO_SNAPSHOT_{}", target_round_id);
-            forecast.baseline_retained = true;
-            return forecast;
-        }
-
-        // Steps 4 to 10: Run full mathematical and statistical analysis on live records
+        // Steps 4 to 10: Always run full mathematical & statistical prediction for every live round (>= 1).
         let mut forecast = Self::generate_forecast(
             &valid_rounds,
             &target_round_id,
@@ -295,21 +275,27 @@ impl IntelligenceOrchestrator {
 
         forecast.data_source = data_source;
 
-        // If models degrade, label correctly per Directive 6: NO VALIDATED PREDICTIVE SIGNAL
-        if forecast.baseline_retained {
-            forecast.research_intelligence_state = "NO_VALIDATED_PREDICTIVE_SIGNAL".to_string();
-            forecast.leading_estimate = "NO VALIDATED PREDICTIVE SIGNAL".to_string();
-            forecast.selected_model_name = "Uniform Null Baseline (Theoretical)".to_string();
-            forecast.confidence_label = "Zero validated edge over random chance (BSS ≤ 0)".to_string();
-            forecast.status_explanation = "Experimental models show no verified out-of-sample skill over random chance on live web data. Theoretical 50/50 uniform baseline retained.".to_string();
+        if valid_rounds.len() < 10 {
+            forecast.research_intelligence_state = "EARLY_CALIBRATION_PREDICTION".to_string();
+            forecast.status_badge_color = "YELLOW".to_string();
+            forecast.status_explanation = format!(
+                "Empirical {} forecast generated from {} live rounds (warmup calibration completes at 10 rounds).",
+                forecast.leading_estimate,
+                valid_rounds.len()
+            );
+            forecast.confidence_label = format!(
+                "Early Calibration ({}/10 rounds) — Empirical Directional Estimate",
+                valid_rounds.len()
+            );
+            forecast.baseline_retained = true;
         }
 
         // Step 11: Enforce identical forecast ID across forecast response, frozen ledger & frontend.
-        // Only freeze ONCE per pending target round; subsequent calls adopt existing snapshot ID.
+        // Freeze concrete RED/GREEN snapshot ONCE per pending target round so every bet is audited.
         if target_round_id != "AWAITING_LIVE_STREAM" && target_round_id != "AWAITING_TARGET" {
             if let Ok(Some(existing_snap)) = db.get_pending_prediction_for_round(&target_round_id) {
                 forecast.immutable_snapshot_token = existing_snap.id.clone();
-                if !forecast.baseline_retained {
+                if existing_snap.leading_color == "RED" || existing_snap.leading_color == "GREEN" {
                     forecast.leading_estimate = existing_snap.leading_color;
                     forecast.leading_estimate_prob = existing_snap.leading_prob;
                 }
@@ -402,7 +388,7 @@ mod tests {
 
     #[test]
     fn test_orchestrator_honest_degraded_baseline_fallback() {
-        // Create 100 alternating rounds where model cannot achieve skill over null
+        // Non-empty rounds must always emit a concrete RED/GREEN directional pick
         let rounds = make_test_rounds(100);
         let forecast = IntelligenceOrchestrator::generate_forecast(
             &rounds,
@@ -411,19 +397,28 @@ mod tests {
             "BETTING_OPEN",
             None,
         );
+        assert!(
+            forecast.leading_estimate == "RED" || forecast.leading_estimate == "GREEN",
+            "Live forecast must always predict RED or GREEN, got {}",
+            forecast.leading_estimate
+        );
 
-        if forecast.baseline_retained {
-            let red = forecast.color_indicators.iter().find(|c| c.color == "RED").unwrap();
-            let green = forecast.color_indicators.iter().find(|c| c.color == "GREEN").unwrap();
-            let violet = forecast.color_indicators.iter().find(|c| c.color == "VIOLET").unwrap();
-
-            assert_eq!(red.probability, 0.50);
-            assert_eq!(green.probability, 0.50);
-            assert_eq!(violet.probability, 0.20);
-            assert_eq!(forecast.leading_estimate_prob, 0.50);
-            assert_eq!(forecast.leading_margin_over_baseline, 0.0);
-            assert!(forecast.leading_estimate.contains("EQUILIBRIUM"));
-        }
+        // Empty history retains baseline 50/50/20
+        let empty = IntelligenceOrchestrator::generate_forecast(
+            &[],
+            "2026112900614",
+            Some(10),
+            "BETTING_OPEN",
+            None,
+        );
+        assert!(empty.baseline_retained);
+        let red = empty.color_indicators.iter().find(|c| c.color == "RED").unwrap();
+        let green = empty.color_indicators.iter().find(|c| c.color == "GREEN").unwrap();
+        let violet = empty.color_indicators.iter().find(|c| c.color == "VIOLET").unwrap();
+        assert_eq!(red.probability, 0.50);
+        assert_eq!(green.probability, 0.50);
+        assert_eq!(violet.probability, 0.20);
+        assert!(empty.leading_estimate.contains("EQUILIBRIUM"));
     }
 
     #[test]

@@ -1024,6 +1024,34 @@ fn compute_calibration_buckets(rounds: &[Round], preds: &[(f64, f64, f64)]) -> V
 // NEXT COLOUR INTELLIGENCE & FORECAST ENGINE
 // ==========================================
 
+/// Always resolves a concrete directional color ("RED" or "GREEN") for a live round.
+/// Falls back cleanly through Markov conditional odds and last-round alternation on exact ties.
+fn resolve_directional_color_pick(
+    prob_red: f64,
+    prob_green: f64,
+    tie_red: f64,
+    tie_green: f64,
+    last_primary: Option<&str>,
+) -> (String, f64, f64) {
+    if (prob_red - prob_green).abs() >= 1e-6 {
+        if prob_red > prob_green {
+            ("RED".to_string(), prob_red, prob_red - 0.50)
+        } else {
+            ("GREEN".to_string(), prob_green, prob_green - 0.50)
+        }
+    } else if (tie_red - tie_green).abs() >= 1e-6 {
+        if tie_red > tie_green {
+            ("RED".to_string(), prob_red, prob_red - 0.50)
+        } else {
+            ("GREEN".to_string(), prob_green, prob_green - 0.50)
+        }
+    } else if last_primary == Some("RED") {
+        ("GREEN".to_string(), prob_green, prob_green - 0.50)
+    } else {
+        ("RED".to_string(), prob_red, prob_red - 0.50)
+    }
+}
+
 pub fn compute_next_colour_forecast(
     rounds: &[Round],
     upcoming_round_id: &str,
@@ -1122,12 +1150,19 @@ pub fn compute_next_colour_forecast(
     ];
 
     // 4. Leading Estimate Determination
-    let (leading_estimate, leading_estimate_prob, leading_margin) = if (prob_red - prob_green).abs() < 0.015 {
+    // On any non-empty live stream, ALWAYS resolve a decisive directional RED or GREEN pick
+    // using Markov-1st transition + last parity tie-breaker when Dirichlet marginals tie.
+    let m1_next_digits = causal_markov1_probs(rounds);
+    let (markov_r, markov_g, markov_v) = indicator_probs_from_digits(&m1_next_digits);
+
+    let r30_next_digits = causal_rolling_probs(rounds, 30);
+    let (w30_red, w30_green, w30_violet) = indicator_probs_from_digits(&r30_next_digits);
+
+    let last_primary = rounds.last().map(|r| r.primary_color.as_str());
+    let (leading_estimate, leading_estimate_prob, leading_margin) = if rounds.is_empty() {
         ("EQUILIBRIUM (NO SIGNAL)".to_string(), 0.50, 0.0)
-    } else if prob_red > prob_green {
-        ("RED".to_string(), prob_red, prob_red - 0.50)
     } else {
-        ("GREEN".to_string(), prob_green, prob_green - 0.50)
+        resolve_directional_color_pick(prob_red, prob_green, markov_r, markov_g, last_primary)
     };
 
     // 5. Strict Leak-Free Walk-Forward Out-of-Sample Validation
@@ -1213,12 +1248,7 @@ pub fn compute_next_colour_forecast(
         }
     };
 
-    // Empirical 1st-Order Markov & Rolling-30 estimates for next upcoming round (strictly from observed history)
-    let m1_next_digits = causal_markov1_probs(rounds);
-    let (markov_r, markov_g, markov_v) = indicator_probs_from_digits(&m1_next_digits);
-
-    let r30_next_digits = causal_rolling_probs(rounds, 30);
-    let (w30_red, w30_green, w30_violet) = indicator_probs_from_digits(&r30_next_digits);
+    // Empirical Rolling-30 estimates already computed above for tie-breaking
 
     let model_status_from_bss = |score: f64| -> String {
         if total < 50 {
@@ -1259,12 +1289,10 @@ pub fn compute_next_colour_forecast(
             prob_red: markov_r,
             prob_green: markov_g,
             prob_violet: markov_v,
-            leading_pick: if (markov_r - markov_g).abs() < 0.015 {
-                "EQUILIBRIUM".to_string()
-            } else if markov_r > markov_g {
-                "RED".to_string()
+            leading_pick: if rounds.is_empty() {
+                "UNCERTAIN".to_string()
             } else {
-                "GREEN".to_string()
+                resolve_directional_color_pick(markov_r, markov_g, prob_red, prob_green, last_primary).0
             },
             brier_skill_score: m1_bss,
             oos_brier: m1_oos_brier,
@@ -1276,12 +1304,10 @@ pub fn compute_next_colour_forecast(
             prob_red: w30_red,
             prob_green: w30_green,
             prob_violet: w30_violet,
-            leading_pick: if (w30_red - w30_green).abs() < 0.015 {
-                "EQUILIBRIUM".to_string()
-            } else if w30_red > w30_green {
-                "RED".to_string()
+            leading_pick: if rounds.is_empty() {
+                "UNCERTAIN".to_string()
             } else {
-                "GREEN".to_string()
+                resolve_directional_color_pick(w30_red, w30_green, markov_r, markov_g, last_primary).0
             },
             brier_skill_score: r30_bss,
             oos_brier: r30_oos_brier,
@@ -1927,13 +1953,14 @@ pub fn compute_advanced_optimization(
     };
 
     let model_has_signal = best_model.brier_skill_score > 0.0 && best_model.model_id != "BASELINE_NULL";
-    let (exp_leading, exp_prob) = if !model_has_signal || (p_red_emp - p_green_emp).abs() < 0.015 {
-        ("EQUILIBRIUM".to_string(), 0.50)
-    } else if p_red_emp > p_green_emp {
-        ("RED".to_string(), p_red_emp)
-    } else {
-        ("GREEN".to_string(), p_green_emp)
-    };
+    let (exp_leading, _, _) = resolve_directional_color_pick(
+        p_red_emp,
+        p_green_emp,
+        m1_r_next,
+        m1_g_next,
+        Some(last_color.as_str()),
+    );
+    let exp_prob = if exp_leading == "RED" { p_red_emp } else { p_green_emp };
 
     let explanation = NextRoundExplanation {
         target_round_id: next_round_id.to_string(),
