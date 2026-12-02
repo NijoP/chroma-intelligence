@@ -1,8 +1,10 @@
 use crate::models::{
     AccuracyTargetFeasibilityReport, AdvancedOptimizationPayload, CalibrationBucket, ChiSquareStats,
-    ColorIndicatorProb, ConfusionMatrix, DigitProb, DriftDiagnostic, FrequencyItem, ModelAuditResult,
-    ModelEvaluation, ModelForecastComparison, ModelPrediction, NextColourForecast,
-    NextRoundExplanation, PaperPredictionScore, RollingWindowStats, Round, RunsTestStats,
+    ColorIndicatorProb, CompatibleDigitCandidate, ConfusionMatrix, DigitProb,
+    DigitTransitionHighlight, DriftDiagnostic, FrequencyItem, IndependentColourMetrics,
+    IndependentDigitMetrics, ModelAuditResult, ModelEvaluation, ModelForecastComparison,
+    ModelPrediction, NextColourForecast, NextRoundExplanation, PaperPredictionScore,
+    ResearchReasoning8Q, RollingWindowStats, Round, RunsTestStats, SequentialPatternSummary,
     StatsSummary, StreakInfo, TransitionMatrix, WalkForwardFold,
 };
 
@@ -1038,6 +1040,418 @@ fn resolve_directional_color_pick(
     }
 }
 
+/// Adaptive hierarchical digit distribution: Dirichlet(alpha=5) prior blended gently with 1st-order Markov
+/// conditional distribution ONLY when sufficient prior transition samples (>= 20) exist.
+pub fn causal_digit_posterior(history: &[Round]) -> [f64; 10] {
+    let (p_dir5, _, valid) = causal_dirichlet_alpha_probs(history, 5.0);
+    if valid < 20 {
+        return p_dir5;
+    }
+    let prev_digit = history
+        .iter()
+        .rev()
+        .find_map(|r| r.digit.filter(|d| (0..=9).contains(d)));
+    let Some(prev_d) = prev_digit else {
+        return p_dir5;
+    };
+    let mut m1_counts = [0usize; 10];
+    let mut m1_total = 0usize;
+    for w in 1..history.len() {
+        if history[w - 1].digit == Some(prev_d) {
+            if let Some(curr_d) = history[w].digit.filter(|d| (0..=9).contains(d)) {
+                m1_counts[curr_d as usize] += 1;
+                m1_total += 1;
+            }
+        }
+    }
+    if m1_total < 20 {
+        return p_dir5;
+    }
+    let denom = m1_total as f64 + 50.0;
+    let w_markov = (m1_total as f64 / (m1_total as f64 + 80.0)) * 0.20;
+    let mut out = [0.10f64; 10];
+    for d in 0..10 {
+        let p_m1 = (m1_counts[d] as f64 + 5.0) / denom;
+        out[d] = (1.0 - w_markov) * p_dir5[d] + w_markov * p_m1;
+    }
+    out
+}
+
+/// Independent strict walk-forward Colour performance tracker (separated from Digit metrics).
+pub fn compute_independent_colour_metrics(rounds: &[Round]) -> IndependentColourMetrics {
+    let n = rounds.len();
+    let warmup = if n > 30 { 30 } else if n > 5 { 5 } else { 1 };
+    if n <= warmup {
+        return IndependentColourMetrics {
+            total_evaluated: 0,
+            correct: 0,
+            incorrect: 0,
+            overall_accuracy: 0.50,
+            rolling_20_acc: 0.50,
+            rolling_50_acc: 0.50,
+            rolling_100_acc: 0.50,
+            brier_score: 0.25,
+            baseline_brier: 0.25,
+            brier_skill_score: 0.0,
+            log_loss: 2.0f64.ln(),
+            baseline_log_loss: 2.0f64.ln(),
+            dm_p_value: 1.0,
+            calibration_error: 0.0,
+        };
+    }
+
+    let mut outcomes = Vec::with_capacity(n - warmup);
+    let mut brier_sum = 0.0f64;
+    let mut ll_sum = 0.0f64;
+    let mut cal_sum = 0.0f64;
+    let mut diffs = Vec::with_capacity(n - warmup);
+
+    for t in warmup..n {
+        let hist = &rounds[0..t];
+        let actual = &rounds[t];
+        let (p_d, _, _) = causal_dirichlet_alpha_probs(hist, 5.0);
+        let (pr, pg, _) = indicator_probs_from_digits(&p_d);
+        let m1_d = causal_markov1_probs(hist);
+        let (mr, mg, _) = indicator_probs_from_digits(&m1_d);
+        let last_c = hist.last().map(|r| r.primary_color.as_str());
+        let (pick, pick_prob, _) = resolve_directional_color_pick(pr, pg, mr, mg, last_c);
+
+        let is_red_actual = actual.primary_color == "RED";
+        let hit = (pick == "RED") == is_red_actual;
+        outcomes.push(hit);
+
+        let yr = if is_red_actual { 1.0 } else { 0.0 };
+        let yg = 1.0 - yr;
+        let bs = 0.5 * ((pr - yr).powi(2) + (pg - yg).powi(2));
+        brier_sum += bs;
+        diffs.push(0.25 - bs);
+
+        let p_true = if is_red_actual { pr } else { pg };
+        ll_sum += -(p_true.max(1e-6)).ln();
+        cal_sum += (pick_prob - if hit { 1.0 } else { 0.0 }).abs();
+    }
+
+    let m = outcomes.len();
+    let correct = outcomes.iter().filter(|&&h| h).count();
+    let roll = |k: usize| -> f64 {
+        let s = outcomes.len().saturating_sub(k);
+        let sub = &outcomes[s..];
+        if sub.is_empty() { 0.50 } else { sub.iter().filter(|&&h| h).count() as f64 / sub.len() as f64 }
+    };
+    let avg_brier = brier_sum / m as f64;
+    let bss = 1.0 - (avg_brier / 0.25);
+    IndependentColourMetrics {
+        total_evaluated: m,
+        correct,
+        incorrect: m - correct,
+        overall_accuracy: correct as f64 / m as f64,
+        rolling_20_acc: roll(20),
+        rolling_50_acc: roll(50),
+        rolling_100_acc: roll(100),
+        brier_score: avg_brier,
+        baseline_brier: 0.25,
+        brier_skill_score: bss,
+        log_loss: ll_sum / m as f64,
+        baseline_log_loss: 2.0f64.ln(),
+        dm_p_value: paired_loss_dm_p_value(&diffs),
+        calibration_error: (cal_sum / m as f64).min(1.0),
+    }
+}
+
+/// Independent strict walk-forward Exact Digit performance tracker (0..=9 + conditional on predicted colour).
+pub fn compute_independent_digit_metrics(rounds: &[Round]) -> IndependentDigitMetrics {
+    let valid_rounds: Vec<Round> = rounds
+        .iter()
+        .filter(|r| r.digit.map(|d| (0..=9).contains(&d)).unwrap_or(false))
+        .cloned()
+        .collect();
+    let n = valid_rounds.len();
+    let warmup = if n > 30 { 30 } else if n > 5 { 5 } else { 1 };
+    let base_digit_brier = 0.90f64;
+    let base_digit_ll = 10.0f64.ln();
+    if n <= warmup {
+        return IndependentDigitMetrics {
+            total_evaluated: 0,
+            top1_hits: 0,
+            top2_hits: 0,
+            top3_hits: 0,
+            top1_accuracy: 0.10,
+            top2_accuracy: 0.20,
+            top3_accuracy: 0.30,
+            conditional_evaluated: 0,
+            conditional_top1_hits: 0,
+            conditional_top1_accuracy: 0.20,
+            digit_brier_score: base_digit_brier,
+            baseline_digit_brier: base_digit_brier,
+            digit_log_loss: base_digit_ll,
+            baseline_digit_log_loss: base_digit_ll,
+            dm_p_value: 1.0,
+            calibration_error: 0.0,
+        };
+    }
+
+    let mut top1 = 0usize;
+    let mut top2 = 0usize;
+    let mut top3 = 0usize;
+    let mut cond_eval = 0usize;
+    let mut cond_hits = 0usize;
+    let mut brier_sum = 0.0f64;
+    let mut ll_sum = 0.0f64;
+    let mut cal_sum = 0.0f64;
+    let mut diffs = Vec::with_capacity(n - warmup);
+
+    for t in warmup..n {
+        let hist = &valid_rounds[0..t];
+        let actual = &valid_rounds[t];
+        let true_d = actual.digit.unwrap() as usize;
+
+        let p_d = causal_digit_posterior(hist);
+        let (pr, pg, _) = indicator_probs_from_digits(&p_d);
+        let m1_d = causal_markov1_probs(hist);
+        let (mr, mg, _) = indicator_probs_from_digits(&m1_d);
+        let last_c = hist.last().map(|r| r.primary_color.as_str());
+        let (pred_col, _, _) = resolve_directional_color_pick(pr, pg, mr, mg, last_c);
+
+        let mut ranked_all: Vec<usize> = (0..10).collect();
+        ranked_all.sort_by(|&a, &b| p_d[b].partial_cmp(&p_d[a]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.cmp(&b)));
+
+        if ranked_all[0] == true_d { top1 += 1; }
+        if ranked_all[..2].contains(&true_d) { top2 += 1; }
+        if ranked_all[..3].contains(&true_d) { top3 += 1; }
+
+        let mut compat: Vec<usize> = if pred_col == "RED" { vec![0, 2, 4, 6, 8] } else { vec![1, 3, 5, 7, 9] };
+        compat.sort_by(|&a, &b| p_d[b].partial_cmp(&p_d[a]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.cmp(&b)));
+        if actual.primary_color == pred_col {
+            cond_eval += 1;
+            if compat[0] == true_d {
+                cond_hits += 1;
+            }
+        }
+
+        let bs: f64 = (0..10).map(|d| (p_d[d] - if d == true_d { 1.0 } else { 0.0 }).powi(2)).sum();
+        brier_sum += bs;
+        diffs.push(base_digit_brier - bs);
+        ll_sum += -(p_d[true_d].max(1e-6)).ln();
+        cal_sum += (p_d[ranked_all[0]] - if ranked_all[0] == true_d { 1.0 } else { 0.0 }).abs();
+    }
+
+    let m = n - warmup;
+    IndependentDigitMetrics {
+        total_evaluated: m,
+        top1_hits: top1,
+        top2_hits: top2,
+        top3_hits: top3,
+        top1_accuracy: top1 as f64 / m as f64,
+        top2_accuracy: top2 as f64 / m as f64,
+        top3_accuracy: top3 as f64 / m as f64,
+        conditional_evaluated: cond_eval,
+        conditional_top1_hits: cond_hits,
+        conditional_top1_accuracy: if cond_eval > 0 { cond_hits as f64 / cond_eval as f64 } else { 0.20 },
+        digit_brier_score: brier_sum / m as f64,
+        baseline_digit_brier: base_digit_brier,
+        digit_log_loss: ll_sum / m as f64,
+        baseline_digit_log_loss: base_digit_ll,
+        dm_p_value: paired_loss_dm_p_value(&diffs),
+        calibration_error: (cal_sum / m as f64).min(1.0),
+    }
+}
+
+fn build_sequential_pattern_summary(rounds: &[Round]) -> SequentialPatternSummary {
+    let valid_digits: Vec<i32> = rounds
+        .iter()
+        .filter_map(|r| r.digit.filter(|d| (0..=9).contains(d)))
+        .collect();
+    let n = valid_digits.len();
+    let take_tail = |k: usize| -> Vec<i32> {
+        let start = n.saturating_sub(k);
+        valid_digits[start..].to_vec()
+    };
+
+    let mut counts = [[0usize; 10]; 10];
+    let mut row_totals = [0usize; 10];
+    let mut repeats = 0usize;
+    for i in 1..n {
+        let p = valid_digits[i - 1] as usize;
+        let c = valid_digits[i] as usize;
+        counts[p][c] += 1;
+        row_totals[p] += 1;
+        if p == c {
+            repeats += 1;
+        }
+    }
+
+    let mut transitions = Vec::new();
+    for i in 0..10 {
+        for j in 0..10 {
+            if counts[i][j] >= 2 && row_totals[i] >= 5 {
+                transitions.push(DigitTransitionHighlight {
+                    prev_digit: i as i32,
+                    next_digit: j as i32,
+                    count: counts[i][j],
+                    total_from_prev: row_totals[i],
+                    conditional_prob: counts[i][j] as f64 / row_totals[i] as f64,
+                    baseline_prob: 0.10,
+                });
+            }
+        }
+    }
+    transitions.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| b.conditional_prob.partial_cmp(&a.conditional_prob).unwrap_or(std::cmp::Ordering::Equal)));
+    transitions.truncate(12);
+
+    let seq_f: Vec<f64> = valid_digits.iter().map(|&d| d as f64).collect();
+    let acf = compute_acf(&seq_f, 5);
+    let lb_q = if n > 10 {
+        (n as f64) * ((n + 2) as f64) * acf.iter().enumerate().map(|(k, &r)| (r * r) / ((n - (k + 1)) as f64)).sum::<f64>()
+    } else {
+        0.0
+    };
+    let lb_p = approx_chi_sq_p_value(lb_q, 5);
+
+    let drift = compute_drift_diagnostic(rounds);
+    let verdict = if n < 30 {
+        format!("Early sample (N = {}): collecting sequential observations before testing autocorrelation or Markov stability.", n)
+    } else if lb_p >= 0.05 && !drift.is_drift_detected {
+        format!(
+            "Memoryless stationary sequence: Ljung-Box Q(5) = {:.2} (p = {:.3} >= 0.05) and half-split drift p = {:.3} show no statistically significant sequential digit dependence.",
+            lb_q, lb_p, drift.p_value
+        )
+    } else {
+        format!(
+            "Weak empirical anomaly detected (Ljung-Box p = {:.3}, drift p = {:.3}); validate out-of-sample before relying on transition conditioning.",
+            lb_p, drift.p_value
+        )
+    };
+
+    SequentialPatternSummary {
+        last_20_digits: take_tail(20),
+        last_50_digits: take_tail(50),
+        last_100_digits: take_tail(100),
+        top_repeated_transitions: transitions,
+        consecutive_digit_repeats: repeats,
+        expected_digit_repeats: if n > 1 { (n - 1) as f64 * 0.10 } else { 0.0 },
+        digit_acf_lags: acf,
+        ljung_box_q: lb_q,
+        ljung_box_p: lb_p,
+        change_point_z: drift.statistic,
+        change_point_p: drift.p_value,
+        change_point_detected: drift.is_drift_detected,
+        statistical_verdict: verdict,
+    }
+}
+
+fn wilson_interval(count: usize, total: usize) -> (f64, f64) {
+    if total == 0 {
+        return (0.0, 0.20);
+    }
+    let z = 1.95996f64;
+    let z2 = z * z;
+    let n = total as f64;
+    let p = count as f64 / n;
+    let denom = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denom;
+    let margin = (z * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt()) / denom;
+    ((center - margin).max(0.0), (center + margin).min(1.0))
+}
+
+fn build_digit_candidates(
+    rounds: &[Round],
+    p_digits: &[f64; 10],
+    leading_color: &str,
+) -> (Vec<CompatibleDigitCandidate>, Vec<CompatibleDigitCandidate>) {
+    let valid_digits: Vec<i32> = rounds
+        .iter()
+        .filter_map(|r| r.digit.filter(|d| (0..=9).contains(d)))
+        .collect();
+    let n = valid_digits.len();
+    let mut hist_counts = [0usize; 10];
+    for &d in &valid_digits {
+        hist_counts[d as usize] += 1;
+    }
+
+    let recent_slice = &valid_digits[n.saturating_sub(20)..];
+    let mut r20_counts = [0usize; 10];
+    for &d in recent_slice {
+        r20_counts[d as usize] += 1;
+    }
+
+    let prev_d = valid_digits.last().copied();
+    let mut trans_counts = [0usize; 10];
+    let mut trans_total = 0usize;
+    if let Some(pd) = prev_d {
+        for i in 1..n {
+            if valid_digits[i - 1] == pd {
+                trans_counts[valid_digits[i] as usize] += 1;
+                trans_total += 1;
+            }
+        }
+    }
+
+    let compat_set: [usize; 5] = if leading_color == "RED" { [0, 2, 4, 6, 8] } else { [1, 3, 5, 7, 9] };
+    let compat_sum: f64 = compat_set.iter().map(|&d| p_digits[d]).sum::<f64>().max(1e-9);
+    let r_sum: f64 = [0usize, 2, 4, 6, 8].iter().map(|&d| p_digits[d]).sum::<f64>().max(1e-9);
+    let g_sum: f64 = [1usize, 3, 5, 7, 9].iter().map(|&d| p_digits[d]).sum::<f64>().max(1e-9);
+
+    let mut all: Vec<CompatibleDigitCandidate> = (0..10)
+        .map(|d| {
+            let hc = hist_counts[d];
+            let hf = if n > 0 { hc as f64 / n as f64 } else { 0.10 };
+            let rc = r20_counts[d];
+            let rf = if !recent_slice.is_empty() { rc as f64 / recent_slice.len() as f64 } else { 0.10 };
+            let tc = trans_counts[d];
+            let tp = (tc as f64 + 5.0) / (trans_total as f64 + 50.0);
+            let (cl, cu) = wilson_interval(hc, n);
+            let color_sum = if d % 2 == 0 { r_sum } else { g_sum };
+            let cond_p = p_digits[d] / color_sum;
+            let trans_note = match prev_d {
+                Some(pd) if trans_total >= 20 => format!("Markov transition from {} ({}/{}: {:.1}%)", pd, tc, trans_total, tp * 100.0),
+                Some(pd) => format!("Transitions from {} sparse ({} obs < 20 min); shrunk to Dirichlet(5) prior", pd, trans_total),
+                None => "Awaiting sequential transitions".to_string(),
+            };
+            let rationale = format!(
+                "Posterior {:.2}% ({}/{} obs = {:.1}%, recent-20: {}/{}). {}",
+                p_digits[d] * 100.0, hc, n, hf * 100.0, rc, recent_slice.len(), trans_note
+            );
+            CompatibleDigitCandidate {
+                digit: d as i32,
+                probability: p_digits[d],
+                conditional_prob_given_color: cond_p,
+                historical_count: hc,
+                historical_freq: hf,
+                recent_count_20: rc,
+                recent_freq_20: rf,
+                transition_count_from_prev: tc,
+                transition_prob_from_prev: tp,
+                rank: 0,
+                ci_lower: cl,
+                ci_upper: cu,
+                has_violet: d == 0 || d == 5,
+                selection_rationale: rationale,
+            }
+        })
+        .collect();
+
+    all.sort_by(|a, b| b.probability.partial_cmp(&a.probability).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.digit.cmp(&b.digit)));
+    for (idx, item) in all.iter_mut().enumerate() {
+        item.rank = idx + 1;
+    }
+
+    let mut compatible: Vec<CompatibleDigitCandidate> = all
+        .iter()
+        .filter(|c| compat_set.contains(&(c.digit as usize)))
+        .cloned()
+        .map(|mut c| {
+            c.conditional_prob_given_color = c.probability / compat_sum;
+            c
+        })
+        .collect();
+    compatible.sort_by(|a, b| b.probability.partial_cmp(&a.probability).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.digit.cmp(&b.digit)));
+    for (idx, item) in compatible.iter_mut().enumerate() {
+        item.rank = idx + 1;
+    }
+
+    (compatible, all)
+}
+
 pub fn compute_next_colour_forecast(
     rounds: &[Round],
     upcoming_round_id: &str,
@@ -1047,8 +1461,9 @@ pub fn compute_next_colour_forecast(
     let total = rounds.len();
     let now = chrono::Utc::now().timestamp_millis();
 
-    // 1. Causal digit counts & regularized Bayesian Dirichlet(alpha=5) 10-digit probabilities from available history
-    let (p_digits, digit_counts, valid_digits) = causal_dirichlet_alpha_probs(rounds, 5.0);
+    // 1. Causal digit counts & regularized Bayesian Dirichlet(alpha=5) + cautious Markov shrinkage
+    let (_, digit_counts, valid_digits) = causal_dirichlet_alpha_probs(rounds, 5.0);
+    let p_digits = causal_digit_posterior(rounds);
     let n_float = valid_digits as f64;
     let mut digit_probabilities = Vec::with_capacity(10);
 
@@ -1345,7 +1760,18 @@ pub fn compute_next_colour_forecast(
 
     // Immutable snapshot token (SHA-256)
     use sha2::{Digest, Sha256};
-    let snap_raw = format!("{}:{}:{:.4}:{:.4}:{}", upcoming_round_id, now, prob_red, prob_green, leading_estimate);
+    let (compatible_digits, all_digits_detailed) = build_digit_candidates(rounds, &p_digits, &leading_estimate);
+    let leading_digit = compatible_digits.first().map(|c| c.digit).unwrap_or(if leading_estimate == "GREEN" { 1 } else { 0 });
+    let leading_digit_prob = compatible_digits.first().map(|c| c.probability).unwrap_or(0.10);
+    let leading_digit_conditional_prob = compatible_digits.first().map(|c| c.conditional_prob_given_color).unwrap_or(0.20);
+    let second_best_digit = compatible_digits.get(1).map(|c| c.digit).unwrap_or(leading_digit);
+    let third_best_digit = compatible_digits.get(2).map(|c| c.digit).unwrap_or(second_best_digit);
+
+    let colour_performance = compute_independent_colour_metrics(rounds);
+    let digit_performance = compute_independent_digit_metrics(rounds);
+    let sequential_patterns = build_sequential_pattern_summary(rounds);
+
+    let snap_raw = format!("{}:{}:{:.4}:{:.4}:{}:{}", upcoming_round_id, now, prob_red, prob_green, leading_estimate, leading_digit);
     let immutable_snapshot_token = format!("snap_sha256_{}", &hex::encode(Sha256::digest(snap_raw.as_bytes()))[0..16]);
 
     NextColourForecast {
@@ -1360,6 +1786,17 @@ pub fn compute_next_colour_forecast(
         leading_estimate,
         leading_estimate_prob,
         leading_margin_over_baseline: leading_margin,
+        leading_digit,
+        leading_digit_prob,
+        leading_digit_conditional_prob,
+        second_best_digit,
+        third_best_digit,
+        compatible_digits,
+        all_digits_detailed,
+        colour_performance,
+        digit_performance,
+        sequential_patterns: Some(sequential_patterns),
+        reasoning_8q: None,
         research_intelligence_state: research_state,
         status_badge_color: badge_color,
         status_explanation,
@@ -1374,7 +1811,7 @@ pub fn compute_next_colour_forecast(
         baseline_retained: false,
         cognitive_bias: None,
         evidence_explanation: None,
-        selected_model_name: "Bayesian Dirichlet-Multinomial".to_string(),
+        selected_model_name: "Bayesian Dirichlet Shrinkage (alpha=5)".to_string(),
         confidence_label: "Statistically Calibrated Wilson Interval".to_string(),
         data_source: "NO_LIVE_DATA".to_string(),
     }

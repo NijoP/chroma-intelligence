@@ -717,3 +717,127 @@ fn adv_10_diebold_mariano_overlapping_space_and_memory_partition_isolation() {
     assert_eq!(memories[0].round_id, "376134963204693");
     assert_eq!(db.count_research_memories().unwrap(), 1);
 }
+
+#[tokio::test]
+async fn adv_11_dual_colour_digit_forecast_settlement_and_position_splits() {
+    let (addr, state) = spawn_test_server().await;
+    let now = chrono::Utc::now().timestamp_millis();
+
+    // Seed 35 live rounds skewed toward GREEN & digit 7/9 so GREEN + [1,3,5,7,9] wins clearly
+    for i in 0..35 {
+        let round_id = format!("{}", 376135000000000_i64 + i * 3);
+        let digit = if i % 5 == 0 { 2 } else if i % 2 == 0 { 7 } else { 9 };
+        let mut r = make_round(&round_id, digit, "1xbet-live-bridge", "LIVE_WEB_OBSERVED");
+        r.observation_ts = now - (35 - i) * 20_000;
+        r.result_ts = Some(r.observation_ts);
+        r.created_at = r.observation_ts;
+        state.db.insert_round(&r, "Live seed", "BRIDGE").unwrap();
+    }
+
+    // Stream next live settlement -> creates frozen pending snapshot with predicted_digit
+    let (code, sync_body) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": "376135000000120",
+            "digit": 7,
+            "raw_data": { "origin": "https://1x-bet-indian.com" },
+            "client_ts": now
+        })),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let target_round = sync_body["round_state"]["current_round_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Verify /api/forecast/next returns Colour, Compatible Digit (1..9 odd), 8Q reasoning, sequential & separate metrics
+    let (f_code, f_body) = send_http(addr, "GET", "/api/forecast/next", None).await;
+    assert_eq!(f_code, 200);
+    assert_eq!(f_body["leading_estimate"], "GREEN");
+    let lead_digit = f_body["leading_digit"].as_i64().unwrap() as i32;
+    assert!([1, 3, 5, 7, 9].contains(&lead_digit), "Leading digit {} must match GREEN", lead_digit);
+    let compat = f_body["compatible_digits"].as_array().unwrap();
+    assert_eq!(compat.len(), 5);
+    let cond_sum: f64 = compat.iter().map(|c| c["conditional_prob_given_color"].as_f64().unwrap()).sum();
+    assert!((cond_sum - 1.0).abs() < 1e-4, "Conditional probs P(d | GREEN) must sum to 1.0, got {}", cond_sum);
+    assert!(f_body["colour_performance"]["total_evaluated"].as_u64().unwrap() > 0);
+    assert!(f_body["digit_performance"]["total_evaluated"].as_u64().unwrap() > 0);
+    assert!(f_body["reasoning_8q"]["why_digit_selected"].as_str().is_some());
+
+    // Submit ₹20 Colour + ₹10 Compatible Digit paper position split (and verify incompatible digit rejected!)
+    let (bad_split_code, _) = send_http(
+        addr,
+        "POST",
+        "/api/position-splits",
+        Some(json!({
+            "round_id": target_round,
+            "selected_colour": "GREEN",
+            "selected_digit": 2,
+            "colour_stake": 20.0,
+            "digit_stake": 10.0
+        })),
+    )
+    .await;
+    assert_eq!(bad_split_code, 400, "Incompatible RED digit 2 for GREEN must be rejected");
+
+    let (split_code, split_body) = send_http(
+        addr,
+        "POST",
+        "/api/position-splits",
+        Some(json!({
+            "round_id": target_round,
+            "selected_colour": "GREEN",
+            "selected_digit": lead_digit,
+            "colour_stake": 20.0,
+            "digit_stake": 10.0
+        })),
+    )
+    .await;
+    assert_eq!(split_code, 201);
+    assert_eq!(split_body["position_split"]["status"], "PENDING");
+
+    // Settle next sparse live round matching `lead_digit` -> verifies BOTH dual snapshot AND split auto-settle!
+    let next_sparse_id = "376135000000125";
+    let pending_snap = state.db.get_latest_pending_prediction().unwrap().unwrap();
+    assert_eq!(pending_snap.predicted_digit, Some(lead_digit));
+
+    let (s2_code, _) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": next_sparse_id,
+            "digit": lead_digit,
+            "raw_data": { "origin": "https://1x-bet-indian.com" },
+            "client_ts": now + 20_000
+        })),
+    )
+    .await;
+    assert_eq!(s2_code, 200);
+
+    let settled_snap = state
+        .db
+        .get_prediction_snapshots(10)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == pending_snap.id)
+        .unwrap();
+    assert_eq!(settled_snap.status, "SETTLED");
+    assert_eq!(settled_snap.evaluated_outcome.as_deref(), Some("CORRECT"));
+    assert_eq!(settled_snap.digit_outcome.as_deref(), Some("TOP1_HIT"));
+    assert!(settled_snap.digit_brier_loss.is_some());
+    assert!(settled_snap.digit_log_loss.is_some());
+
+    let (sp_list_code, sp_list) = send_http(addr, "GET", "/api/position-splits", None).await;
+    assert_eq!(sp_list_code, 200);
+    let sp0 = &sp_list["position_splits"][0];
+    assert_eq!(sp0["status"], "SETTLED");
+    assert_eq!(sp0["colour_outcome"], "WON");
+    assert_eq!(sp0["digit_outcome"], "WON");
+    assert!(sp0["combined_pnl"].as_f64().unwrap() > 80.0);
+}

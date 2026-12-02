@@ -419,13 +419,52 @@ impl RoundStateService {
                         let p_actual = if primary == "RED" { p_red } else { p_green };
                         let log_loss = -(p_actual.max(0.0001)).ln();
 
+                        // Independent Digit evaluation (multi-class Brier, Log-Loss, Top-1 / Top-3 hit)
+                        let (digit_outcome, digit_brier, digit_ll) = if !digit_probs.is_empty() {
+                            let d_bs: f64 = digit_probs
+                                .iter()
+                                .map(|dp| {
+                                    let y = if dp.digit == digit { 1.0 } else { 0.0 };
+                                    (dp.probability - y).powi(2)
+                                })
+                                .sum();
+                            let p_d_actual = digit_probs
+                                .iter()
+                                .find(|dp| dp.digit == digit)
+                                .map(|dp| dp.probability)
+                                .unwrap_or(0.10)
+                                .max(1e-6);
+                            let d_ll = -p_d_actual.ln();
+                            let top3: Vec<i32> = snap
+                                .predicted_top3_digits_json
+                                .as_deref()
+                                .and_then(|s| serde_json::from_str(s).ok())
+                                .unwrap_or_default();
+                            let d_out = if snap.predicted_digit == Some(digit) {
+                                "TOP1_HIT"
+                            } else if top3.contains(&digit) {
+                                "TOP3_HIT"
+                            } else {
+                                "MISS"
+                            };
+                            (Some(d_out.to_string()), Some(d_bs), Some(d_ll))
+                        } else {
+                            (None, None, None)
+                        };
+
                         let diagnosis = format!(
-                            "Forecast pick {} ({:.1}%) vs outcome {} (Digit {}). Brier: {:.4}",
-                            snap.leading_color, snap.leading_prob * 100.0, display, digit, brier
+                            "Colour pick {} ({:.1}%) vs {} | Digit pick {} vs {} | C-Brier: {:.4}{}",
+                            snap.leading_color,
+                            snap.leading_prob * 100.0,
+                            display,
+                            snap.predicted_digit.map(|d| d.to_string()).unwrap_or_else(|| "-".to_string()),
+                            digit,
+                            brier,
+                            digit_brier.map(|db| format!(", D-Brier: {:.4}", db)).unwrap_or_default()
                         );
 
                         if used_sparse_match {
-                            let _ = db.reconcile_and_settle_prediction_by_id(
+                            let _ = db.reconcile_and_settle_prediction_by_id_with_digit(
                                 &snap.id,
                                 &event.round_id,
                                 digit,
@@ -434,9 +473,12 @@ impl RoundStateService {
                                 brier,
                                 log_loss,
                                 &diagnosis,
+                                digit_outcome.as_deref(),
+                                digit_brier,
+                                digit_ll,
                             );
                         } else {
-                            let _ = db.reconcile_and_settle_prediction(
+                            let _ = db.reconcile_and_settle_prediction_with_digit(
                                 &event.round_id,
                                 digit,
                                 &primary,
@@ -444,8 +486,18 @@ impl RoundStateService {
                                 brier,
                                 log_loss,
                                 &diagnosis,
+                                digit_outcome.as_deref(),
+                                digit_brier,
+                                digit_ll,
                             );
                         }
+
+                        let _ = db.settle_pending_position_splits(
+                            &event.round_id,
+                            digit,
+                            &primary,
+                            secondary.as_deref() == Some("VIOLET"),
+                        );
 
                         let memory_type = if is_correct { "SUCCESS_ANALYSIS" } else { "FAILURE_DIAGNOSIS" };
                         let headline = format!("Round {} Evaluated: {} (Digit {}, {})", event.round_id, outcome_str, digit, display);
@@ -457,6 +509,11 @@ impl RoundStateService {
                             detail_json: serde_json::json!({
                                 "predicted_color": snap.leading_color,
                                 "predicted_prob": snap.leading_prob,
+                                "predicted_digit": snap.predicted_digit,
+                                "predicted_digit_prob": snap.predicted_digit_prob,
+                                "digit_outcome": digit_outcome,
+                                "digit_brier_loss": digit_brier,
+                                "digit_log_loss": digit_ll,
                                 "actual_digit": digit,
                                 "actual_color": primary,
                                 "secondary_color": secondary,
@@ -902,6 +959,13 @@ mod tests {
             error_diagnosis: None,
             evaluation_ts: None,
             created_at: now,
+            predicted_digit: Some(0),
+            predicted_digit_prob: Some(0.11),
+            predicted_top3_digits_json: None,
+            digit_outcome: None,
+            digit_brier_loss: None,
+            digit_log_loss: None,
+            evidence_window: None,
         };
         db.insert_prediction_snapshot(&snap).unwrap();
         let loaded = db.get_pending_prediction_for_round("2026112900600").unwrap().unwrap();
@@ -933,6 +997,13 @@ mod tests {
             error_diagnosis: Some("Settled".to_string()),
             evaluation_ts: Some(now),
             created_at: now,
+            predicted_digit: Some(3),
+            predicted_digit_prob: Some(0.12),
+            predicted_top3_digits_json: None,
+            digit_outcome: Some("TOP1_HIT".to_string()),
+            digit_brier_loss: Some(0.88),
+            digit_log_loss: Some(2.12),
+            evidence_window: Some(10),
         };
         db.insert_prediction_snapshot(&snap).unwrap();
         // Pending check for the same round must return None

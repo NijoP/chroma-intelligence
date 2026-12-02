@@ -218,6 +218,120 @@ export interface PaperPredictionScore {
   settled_at: number;
 }
 
+export interface CompatibleDigitCandidate {
+  digit: number;
+  probability: number;
+  conditional_prob_given_color: number;
+  historical_count: number;
+  historical_freq: number;
+  recent_count_20: number;
+  recent_freq_20: number;
+  transition_count_from_prev: number;
+  transition_prob_from_prev: number;
+  rank: number;
+  ci_lower: number;
+  ci_upper: number;
+  has_violet: boolean;
+  selection_rationale: string;
+}
+
+export interface DigitTransitionHighlight {
+  prev_digit: number;
+  next_digit: number;
+  count: number;
+  total_from_prev: number;
+  conditional_prob: number;
+  baseline_prob: number;
+}
+
+export interface IndependentColourMetrics {
+  total_evaluated: number;
+  correct: number;
+  incorrect: number;
+  overall_accuracy: number;
+  rolling_20_acc: number;
+  rolling_50_acc: number;
+  rolling_100_acc: number;
+  brier_score: number;
+  baseline_brier: number;
+  brier_skill_score: number;
+  log_loss: number;
+  baseline_log_loss: number;
+  dm_p_value: number;
+  calibration_error: number;
+}
+
+export interface IndependentDigitMetrics {
+  total_evaluated: number;
+  top1_hits: number;
+  top2_hits: number;
+  top3_hits: number;
+  top1_accuracy: number;
+  top2_accuracy: number;
+  top3_accuracy: number;
+  conditional_evaluated: number;
+  conditional_top1_hits: number;
+  conditional_top1_accuracy: number;
+  digit_brier_score: number;
+  baseline_digit_brier: number;
+  digit_log_loss: number;
+  baseline_digit_log_loss: number;
+  dm_p_value: number;
+  calibration_error: number;
+}
+
+export interface SequentialPatternSummary {
+  last_20_digits: number[];
+  last_50_digits: number[];
+  last_100_digits: number[];
+  top_repeated_transitions: DigitTransitionHighlight[];
+  consecutive_digit_repeats: number;
+  expected_digit_repeats: number;
+  digit_acf_lags: number[];
+  ljung_box_q: number;
+  ljung_box_p: number;
+  change_point_z: number;
+  change_point_p: number;
+  change_point_detected: boolean;
+  statistical_verdict: string;
+}
+
+export interface ResearchReasoning8Q {
+  why_colour_selected: string;
+  why_digit_selected: string;
+  influencing_observations: string;
+  sequential_evidence: string;
+  model_used: string;
+  theoretical_baseline: string;
+  uncertainty_assessment: string;
+  out_of_sample_skill_summary: string;
+}
+
+export interface PaperPositionSplit {
+  id: number;
+  round_id: string;
+  selected_colour: string;
+  colour_stake: number;
+  colour_odds: number;
+  selected_digit: number;
+  digit_stake: number;
+  digit_odds: number;
+  colour_prob_entry: number;
+  digit_prob_entry: number;
+  model_version: string;
+  status: string;
+  actual_digit: number | null;
+  actual_color: string | null;
+  colour_outcome: string;
+  digit_outcome: string;
+  colour_pnl: number;
+  digit_pnl: number;
+  combined_pnl: number;
+  bankroll_after: number;
+  created_at: number;
+  settled_at: number | null;
+}
+
 export interface NextColourForecast {
   target_round_id: string;
   forecast_ts: number;
@@ -230,6 +344,17 @@ export interface NextColourForecast {
   leading_estimate: string;
   leading_estimate_prob: number;
   leading_margin_over_baseline: number;
+  leading_digit?: number;
+  leading_digit_prob?: number;
+  leading_digit_conditional_prob?: number;
+  second_best_digit?: number;
+  third_best_digit?: number;
+  compatible_digits?: CompatibleDigitCandidate[];
+  all_digits_detailed?: CompatibleDigitCandidate[];
+  colour_performance?: IndependentColourMetrics;
+  digit_performance?: IndependentDigitMetrics;
+  sequential_patterns?: SequentialPatternSummary;
+  reasoning_8q?: ResearchReasoning8Q;
   research_intelligence_state: string;
   status_badge_color: string;
   status_explanation: string;

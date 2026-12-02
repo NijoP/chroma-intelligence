@@ -2,7 +2,7 @@ use crate::{
     cognitive_bias::audit_cognitive_biases,
     db::Database,
     models::{
-        EvidenceExplanation, NextColourForecast, PredictionSnapshot, Round,
+        EvidenceExplanation, NextColourForecast, PredictionSnapshot, ResearchReasoning8Q, Round,
     },
     stats::{compute_advanced_optimization, compute_next_colour_forecast},
 };
@@ -101,13 +101,19 @@ impl IntelligenceOrchestrator {
             forecast.status_badge_color = "GREEN".to_string();
         }
 
-        // 4. Critical Bug 1 Fix: Synchronize with Frozen Snapshot in Ledger
+        // 4. Critical Bug 1 Fix: Synchronize with Frozen Snapshot in Ledger (Colour + Digit immutable!)
         if let Some(database) = db {
             if let Ok(Some(snap)) = database.get_pending_prediction_for_round(active_betting_round_id) {
                 forecast.immutable_snapshot_token = snap.id;
                 if snap.leading_color == "RED" || snap.leading_color == "GREEN" {
                     forecast.leading_estimate = snap.leading_color;
                     forecast.leading_estimate_prob = snap.leading_prob;
+                }
+                if let Some(pd) = snap.predicted_digit {
+                    forecast.leading_digit = pd;
+                }
+                if let Some(pdp) = snap.predicted_digit_prob {
+                    forecast.leading_digit_prob = pdp;
                 }
             }
         }
@@ -200,6 +206,63 @@ impl IntelligenceOrchestrator {
             missing_evidence,
             selected_model_rationale,
             mathematical_baseline_retained: is_model_degraded,
+        });
+
+        let seq_verdict = forecast
+            .sequential_patterns
+            .as_ref()
+            .map(|s| s.statistical_verdict.clone())
+            .unwrap_or_else(|| "Sequential analysis pending.".to_string());
+        let top_compat_reason = forecast
+            .compatible_digits
+            .first()
+            .map(|c| c.selection_rationale.clone())
+            .unwrap_or_else(|| "Uniform 20% conditional distribution within leading colour.".to_string());
+        let cp = &forecast.colour_performance;
+        let dp = &forecast.digit_performance;
+
+        forecast.reasoning_8q = Some(ResearchReasoning8Q {
+            why_colour_selected: format!(
+                "{} was selected at {:.2}% posterior probability (Dirichlet alpha=5 conjugate estimate over N={} verified rounds) vs {:.2}% for the alternate colour.",
+                forecast.leading_estimate,
+                forecast.leading_estimate_prob * 100.0,
+                rounds.len(),
+                (1.0 - forecast.leading_estimate_prob) * 100.0
+            ),
+            why_digit_selected: format!(
+                "Among the 5 digits matching {}, Digit {} ranked #1 at {:.2}% overall ({:.2}% conditional within {}): {}",
+                forecast.leading_estimate,
+                forecast.leading_digit,
+                forecast.leading_digit_prob * 100.0,
+                forecast.leading_digit_conditional_prob * 100.0,
+                forecast.leading_estimate,
+                top_compat_reason
+            ),
+            influencing_observations: match last_round {
+                Some(lr) => format!(
+                    "Latest settled round #{} (Digit {}, {}), cumulative N={} verified live rounds, and causal walk-forward windows (20/50/100 rounds) shaped both marginal counts and Markov-1 shrinkage weights.",
+                    lr.round_id, last_digit, last_color, rounds.len()
+                ),
+                None => "Prior uniform parameters only (no live rounds settled yet).".to_string(),
+            },
+            sequential_evidence: seq_verdict,
+            model_used: forecast.selected_model_name.clone(),
+            theoretical_baseline: "Uniform i.i.d. Null: P(RED)=50.0%, P(GREEN)=50.0%, P(VIOLET)=20.0% (overlapping), P(each digit 0..9)=10.0%, P(digit | chosen colour)=20.0%.".to_string(),
+            uncertainty_assessment: format!(
+                "Colour OOS Brier {:.4} (Null {:.4}, DM p = {:.3}); Digit OOS Log-Loss {:.4} (Null {:.4}, DM p = {:.3}). Sample variance remains wide at N={}.",
+                cp.brier_score, cp.baseline_brier, cp.dm_p_value, dp.digit_log_loss, dp.baseline_digit_log_loss, dp.dm_p_value, rounds.len()
+            ),
+            out_of_sample_skill_summary: if !is_model_degraded && cp.brier_skill_score > 0.0 {
+                format!(
+                    "Statistically significant out-of-sample colour improvement demonstrated: OOS Acc {:.1}%, BSS {:+.2}%, DM p = {:.4} (<0.05).",
+                    cp.overall_accuracy * 100.0, cp.brier_skill_score * 100.0, cp.dm_p_value
+                )
+            } else {
+                format!(
+                    "No statistically validated predictive edge over baseline yet: Colour OOS Acc {:.1}% (BSS {:+.2}%, DM p = {:.3} >= 0.05); Digit Top-1 {:.1}% / Top-3 {:.1}%.",
+                    cp.overall_accuracy * 100.0, cp.brier_skill_score * 100.0, cp.dm_p_value, dp.top1_accuracy * 100.0, dp.top3_accuracy * 100.0
+                )
+            },
         });
 
         forecast
@@ -314,11 +377,22 @@ impl IntelligenceOrchestrator {
                     forecast.leading_estimate = existing_snap.leading_color;
                     forecast.leading_estimate_prob = existing_snap.leading_prob;
                 }
+                if let Some(pd) = existing_snap.predicted_digit {
+                    forecast.leading_digit = pd;
+                }
+                if let Some(pdp) = existing_snap.predicted_digit_prob {
+                    forecast.leading_digit_prob = pdp;
+                }
             } else {
                 let now = chrono::Utc::now().timestamp_millis();
                 let max_observed = valid_rounds.last().map(|r| r.round_id.as_str()).unwrap_or("0");
                 let snap_id = format!("PRED_{}_{}", target_round_id, now);
                 forecast.immutable_snapshot_token = snap_id.clone();
+                let top3_digits = vec![
+                    forecast.leading_digit,
+                    forecast.second_best_digit,
+                    forecast.third_best_digit,
+                ];
 
                 let snap = PredictionSnapshot {
                     id: snap_id,
@@ -349,6 +423,13 @@ impl IntelligenceOrchestrator {
                     error_diagnosis: None,
                     evaluation_ts: None,
                     created_at: now,
+                    predicted_digit: Some(forecast.leading_digit),
+                    predicted_digit_prob: Some(forecast.leading_digit_prob),
+                    predicted_top3_digits_json: Some(serde_json::to_string(&top3_digits).unwrap_or_else(|_| "[]".to_string())),
+                    digit_outcome: None,
+                    digit_brier_loss: None,
+                    digit_log_loss: None,
+                    evidence_window: Some(valid_rounds.len()),
                 };
                 let _ = db.insert_prediction_snapshot(&snap);
             }

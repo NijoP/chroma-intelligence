@@ -11,9 +11,9 @@ use crate::{
     fairness::verify_fairness,
     models::{
         BrowserSyncRequest, CompareObserverRequest, ConnectionTelemetry, CreatePaperBetRequest,
-        CreateRoundRequest, EvidenceCapture, FairnessVerificationRequest,
+        CreatePositionSplitRequest, CreateRoundRequest, EvidenceCapture, FairnessVerificationRequest,
         MultiObserverComparison, ObservationStatus, ObservationSyncEvent,
-        ObserveRoundRequest, PaperBet, Round,
+        ObserveRoundRequest, PaperBet, PaperPositionSplit, Round,
         SystemDiagnosticsPayload, UpdateRoundRequest, WsMessage,
     },
     round_state::RoundStateService,
@@ -353,6 +353,157 @@ pub async fn create_paper_bet_handler(
             let mut created = bet;
             created.id = id;
             (StatusCode::CREATED, Json(json!({ "paper_bet": created }))).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// GET /api/position-splits (Section 8: ₹20 Colour + ₹10 Exact Digit Paper Simulator)
+pub async fn get_position_splits_handler(State(state): State<AppState>) -> impl IntoResponse {
+    match state.db.get_position_splits(100) {
+        Ok(splits) => {
+            let mut peak = 10_000.0f64;
+            let mut max_dd = 0.0f64;
+            for s in splits.iter().rev() {
+                if s.status == "SETTLED" {
+                    if s.bankroll_after > peak {
+                        peak = s.bankroll_after;
+                    }
+                    let dd = (peak - s.bankroll_after).max(0.0);
+                    if dd > max_dd {
+                        max_dd = dd;
+                    }
+                }
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "position_splits": splits,
+                    "max_drawdown": max_dd
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// POST /api/position-splits
+pub async fn create_position_split_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CreatePositionSplitRequest>,
+) -> impl IntoResponse {
+    let colour = req.selected_colour.to_uppercase();
+    if colour != "RED" && colour != "GREEN" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "selected_colour must be RED or GREEN" })),
+        )
+            .into_response();
+    }
+    let is_valid_compat = match colour.as_str() {
+        "RED" => matches!(req.selected_digit, 0 | 2 | 4 | 6 | 8),
+        "GREEN" => matches!(req.selected_digit, 1 | 3 | 5 | 7 | 9),
+        _ => false,
+    };
+    if !is_valid_compat {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("Digit {} is incompatible with primary colour {}", req.selected_digit, colour) })),
+        )
+            .into_response();
+    }
+
+    let c_stake = req.colour_stake.unwrap_or(20.0).clamp(1.0, 1000.0);
+    let d_stake = req.digit_stake.unwrap_or(10.0).clamp(1.0, 1000.0);
+    let rules = crate::game_rules::GameRuleConfig::default();
+    let base_c_odds = rules.payout_multiplier_for_color(&colour, false);
+    let d_odds = rules
+        .digit_mapping
+        .get(&req.selected_digit)
+        .map(|r| r.payout_multiplier)
+        .unwrap_or(9.0);
+
+    let existing = state.db.get_position_splits(100).unwrap_or_default();
+    let prev_bankroll = existing
+        .iter()
+        .find(|s| s.status == "SETTLED")
+        .map(|s| s.bankroll_after)
+        .unwrap_or(10_000.0);
+    let now = chrono::Utc::now().timestamp_millis();
+    let round_opt = state.db.get_round_by_id(&req.round_id).unwrap_or(None);
+
+    let mut split = if let Some(ref r) = round_opt {
+        let is_dual = r.secondary_color.as_deref() == Some("VIOLET");
+        let eff_c_odds = rules.payout_multiplier_for_color(&colour, is_dual);
+        let c_won = r.primary_color == colour;
+        let d_won = r.digit == Some(req.selected_digit);
+        let c_pnl = if c_won { c_stake * (eff_c_odds - 1.0) } else { -c_stake };
+        let d_pnl = if d_won { d_stake * (d_odds - 1.0) } else { -d_stake };
+        let comb = c_pnl + d_pnl;
+        PaperPositionSplit {
+            id: 0,
+            round_id: req.round_id,
+            selected_colour: colour,
+            colour_stake: c_stake,
+            colour_odds: eff_c_odds,
+            selected_digit: req.selected_digit,
+            digit_stake: d_stake,
+            digit_odds: d_odds,
+            colour_prob_entry: req.colour_prob_entry.unwrap_or(0.50),
+            digit_prob_entry: req.digit_prob_entry.unwrap_or(0.10),
+            model_version: req.model_version.unwrap_or_else(|| "Bayesian Dirichlet (alpha=5)".to_string()),
+            status: "SETTLED".to_string(),
+            actual_digit: r.digit,
+            actual_color: Some(r.color_display.clone()),
+            colour_outcome: if c_won { "WON".to_string() } else { "LOST".to_string() },
+            digit_outcome: if d_won { "WON".to_string() } else { "LOST".to_string() },
+            colour_pnl: c_pnl,
+            digit_pnl: d_pnl,
+            combined_pnl: comb,
+            bankroll_after: prev_bankroll + comb,
+            created_at: now,
+            settled_at: Some(now),
+        }
+    } else {
+        PaperPositionSplit {
+            id: 0,
+            round_id: req.round_id,
+            selected_colour: colour,
+            colour_stake: c_stake,
+            colour_odds: base_c_odds,
+            selected_digit: req.selected_digit,
+            digit_stake: d_stake,
+            digit_odds: d_odds,
+            colour_prob_entry: req.colour_prob_entry.unwrap_or(0.50),
+            digit_prob_entry: req.digit_prob_entry.unwrap_or(0.10),
+            model_version: req.model_version.unwrap_or_else(|| "Bayesian Dirichlet (alpha=5)".to_string()),
+            status: "PENDING".to_string(),
+            actual_digit: None,
+            actual_color: None,
+            colour_outcome: "PENDING".to_string(),
+            digit_outcome: "PENDING".to_string(),
+            colour_pnl: 0.0,
+            digit_pnl: 0.0,
+            combined_pnl: 0.0,
+            bankroll_after: prev_bankroll,
+            created_at: now,
+            settled_at: None,
+        }
+    };
+
+    match state.db.insert_position_split(&split) {
+        Ok(id) => {
+            split.id = id;
+            (StatusCode::CREATED, Json(json!({ "position_split": split }))).into_response()
         }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,

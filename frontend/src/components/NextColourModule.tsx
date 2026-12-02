@@ -43,6 +43,7 @@ import {
   fetchObservationStatus,
   fetchSystemDiagnostics,
 } from "../api";
+import { NextColourResearchPanels } from "./NextColourResearchPanels";
 
 interface NextColourModuleProps {
   countdown: number | null;
@@ -118,12 +119,25 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
     (roundState?.visible_countdown_seconds !== null &&
       roundState?.visible_countdown_seconds !== undefined &&
       roundState.visible_countdown_seconds <= 4);
-  const isLiveConnected = (roundState?.source_connection_status === "OBSERVED_LIVE" || roundState?.source_provenance === "LIVE_WEB_OBSERVED") && !diagnostics?.is_feed_stale && roundState?.data_freshness !== "DISCONNECTED";
+  const isLiveConnected =
+    roundState?.source_connection_status === "OBSERVED_LIVE" &&
+    !diagnostics?.is_feed_stale &&
+    roundState?.data_freshness !== "DISCONNECTED";
   const isSourceUnverified = roundState?.source_connection_status === "SOURCE_NOT_VERIFIED";
-  const isNoLiveData = roundState?.source_connection_status === "NO_LIVE_DATA" || roundState?.data_freshness === "DISCONNECTED" || !roundState?.source_connection_status || roundState?.source_provenance === "AWAITING_LIVE_FEED" || forecast.data_source === "NO_LIVE_DATA";
-  const isFeedStale = diagnostics?.is_feed_stale || roundState?.data_freshness === "STALE";
   const liveCount = obsStatus?.total_rounds_ingested || 0;
-  const isInsufficientData = isLiveConnected && liveCount < 10;
+  const hasHistoricalArchive =
+    (forecast.sample_size_evaluated || liveCount) > 0 &&
+    forecast.data_source === "LIVE_WEB_OBSERVED";
+  const isArchiveFallback = hasHistoricalArchive && !isLiveConnected && !isSourceUnverified;
+  const isNoLiveData =
+    !hasHistoricalArchive &&
+    (roundState?.source_connection_status === "NO_LIVE_DATA" ||
+      roundState?.data_freshness === "DISCONNECTED" ||
+      !roundState?.source_connection_status ||
+      roundState?.source_provenance === "AWAITING_LIVE_FEED" ||
+      forecast.data_source === "NO_LIVE_DATA");
+  const isFeedStale = diagnostics?.is_feed_stale || roundState?.data_freshness === "STALE";
+  const isInsufficientData = (isLiveConnected || isArchiveFallback) && liveCount < 10;
 
   const displayCountdown = (roundState?.visible_countdown_seconds !== null && roundState?.visible_countdown_seconds !== undefined && !isNoLiveData)
     ? roundState.visible_countdown_seconds
@@ -255,6 +269,8 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                   ? "LIVE_WEB_OBSERVED"
                   : isSourceUnverified
                   ? "SOURCE_NOT_VERIFIED"
+                  : isArchiveFallback
+                  ? "HISTORICAL_ARCHIVE"
                   : isFeedStale
                   ? "STALE_DATA"
                   : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
@@ -263,7 +279,11 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
               </span>
             </div>
             <span className="text-[10px] text-slate-500 block truncate">
-              {isLiveConnected ? "1xbet-live-bridge (#101345)" : roundState?.source_id || "Awaiting Live Observer"}
+              {isLiveConnected
+                ? "1xbet-live-bridge (#101345)"
+                : isArchiveFallback
+                ? `Feed paused • ${liveCount} verified stored`
+                : roundState?.source_id || "Awaiting Live Observer"}
             </span>
           </div>
 
@@ -478,42 +498,87 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             </span>
           </div>
         ) : (
-          <div className="p-8 rounded-2xl bg-slate-950/80 border border-slate-800/90 text-center space-y-3 relative overflow-hidden shadow-inner">
-            <span className="text-xs uppercase tracking-widest font-mono text-slate-500 block font-semibold">
-              ESTIMATED LEADING COLOUR
-            </span>
+          <div className="space-y-4">
+            {isArchiveFallback && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs font-mono flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  LIVE BRIDGE PAUSED (&gt;35s since last live frame) — Displaying estimates computed from verified Historical Live Archive ({liveCount} rounds stored), not a live streaming round.
+                </span>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/30">
+                  HISTORICAL ARCHIVE MODE
+                </span>
+              </div>
+            )}
 
-            <div className="flex items-center justify-center">
-              {forecast.leading_estimate === "RED" ? (
-                <div className="flex items-center space-x-4">
-                  <span className="w-5 h-5 rounded-full bg-red-500 shadow-[0_0_20px_rgba(239,68,68,0.7)] animate-pulse" />
-                  <span className="text-6xl font-black font-mono tracking-tight text-red-400 drop-shadow-md">
-                    RED
+            <div className="p-6 sm:p-8 rounded-2xl bg-slate-950/80 border border-slate-800/90 shadow-inner">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center divide-y md:divide-y-0 md:divide-x divide-slate-800/80">
+                {/* Primary Colour Estimate */}
+                <div className="text-center space-y-2">
+                  <span className="text-xs uppercase tracking-widest font-mono text-slate-500 block font-semibold">
+                    ESTIMATED LEADING COLOUR
                   </span>
-                  <span className="text-3xl font-bold font-mono text-slate-200">
-                    {((redIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                  <div className="flex items-center justify-center">
+                    {forecast.leading_estimate === "RED" ? (
+                      <div className="flex items-center space-x-3">
+                        <span className="w-4 h-4 rounded-full bg-red-500 shadow-[0_0_20px_rgba(239,68,68,0.7)] animate-pulse" />
+                        <span className="text-5xl font-black font-mono tracking-tight text-red-400">
+                          RED
+                        </span>
+                        <span className="text-2xl font-bold font-mono text-slate-200">
+                          {((redIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                        </span>
+                      </div>
+                    ) : forecast.leading_estimate === "GREEN" ? (
+                      <div className="flex items-center space-x-3">
+                        <span className="w-4 h-4 rounded-full bg-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.7)] animate-pulse" />
+                        <span className="text-5xl font-black font-mono tracking-tight text-emerald-400">
+                          GREEN
+                        </span>
+                        <span className="text-2xl font-bold font-mono text-slate-200">
+                          {((greenIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-2xl font-black font-mono text-slate-200">
+                        {forecast.leading_estimate}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400 block">
+                    Model: {forecast.selected_model_name || "Bayesian Dirichlet"} • Snap: {forecast.immutable_snapshot_token.slice(0, 18)}
                   </span>
                 </div>
-              ) : forecast.leading_estimate === "GREEN" ? (
-                <div className="flex items-center space-x-4">
-                  <span className="w-5 h-5 rounded-full bg-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.7)] animate-pulse" />
-                  <span className="text-6xl font-black font-mono tracking-tight text-emerald-400 drop-shadow-md">
-                    GREEN
+
+                {/* Primary Exact Digit Estimate */}
+                <div className="text-center space-y-2 pt-4 md:pt-0 md:pl-6">
+                  <span className="text-xs uppercase tracking-widest font-mono text-slate-500 block font-semibold">
+                    LEADING COMPATIBLE DIGIT ({forecast.leading_estimate})
                   </span>
-                  <span className="text-3xl font-bold font-mono text-slate-200">
-                    {((greenIndicator?.probability || 0.5) * 100).toFixed(2)}%
+                  <div className="flex items-center justify-center space-x-4">
+                    <span
+                      className={`w-14 h-14 rounded-2xl flex items-center justify-center text-4xl font-black font-mono border ${
+                        forecast.leading_estimate === "RED"
+                          ? "bg-red-500/15 text-red-300 border-red-500/40"
+                          : "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                      }`}
+                    >
+                      {forecast.leading_digit ?? "-"}
+                    </span>
+                    <div className="text-left font-mono">
+                      <span className="text-2xl font-bold text-slate-100 block">
+                        {((forecast.leading_digit_prob || 0.1) * 100).toFixed(2)}%{" "}
+                        <span className="text-xs text-slate-400 font-normal">(10-Digit)</span>
+                      </span>
+                      <span className="text-xs text-cyan-300 block">
+                        {((forecast.leading_digit_conditional_prob || 0.2) * 100).toFixed(1)}% within {forecast.leading_estimate}
+                      </span>
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400 block">
+                    Runners-Up: #{forecast.second_best_digit ?? "-"}, #{forecast.third_best_digit ?? "-"} • {new Date(forecast.forecast_ts).toLocaleTimeString()}
                   </span>
                 </div>
-              ) : (
-                <div className="flex flex-col items-center space-y-1">
-                  <span className="text-3xl font-black font-mono tracking-tight text-slate-200">
-                    NO VALIDATED PREDICTIVE SIGNAL
-                  </span>
-                  <span className="text-xs font-mono text-slate-400">
-                    RED 50.00% / GREEN 50.00% — Zero Statistically Leading Direction (Null Baseline Retained)
-                  </span>
-                </div>
-              )}
+              </div>
             </div>
           </div>
         )}
@@ -1067,6 +1132,15 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
           </div>
         </div>
       </div>
+
+      {/* ========================================================= */}
+      {/* SECTIONS C, D, E, F & RESEARCH POSITION SIMULATOR        */}
+      {/* ========================================================= */}
+      <NextColourResearchPanels
+        forecast={forecast}
+        authoritativeTargetRound={authoritativeTargetRound}
+        isArchiveFallback={isArchiveFallback}
+      />
 
       {/* ========================================================= */}
       {/* 6. SOURCE DIAGNOSTICS & PROVENANCE SUMMARY                */}

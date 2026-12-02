@@ -427,6 +427,101 @@ pub struct PaperPredictionScore {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompatibleDigitCandidate {
+    pub digit: i32,
+    pub probability: f64,
+    pub conditional_prob_given_color: f64,
+    pub historical_count: usize,
+    pub historical_freq: f64,
+    pub recent_count_20: usize,
+    pub recent_freq_20: f64,
+    pub transition_count_from_prev: usize,
+    pub transition_prob_from_prev: f64,
+    pub rank: usize,
+    pub ci_lower: f64,
+    pub ci_upper: f64,
+    pub has_violet: bool,
+    pub selection_rationale: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DigitTransitionHighlight {
+    pub prev_digit: i32,
+    pub next_digit: i32,
+    pub count: usize,
+    pub total_from_prev: usize,
+    pub conditional_prob: f64,
+    pub baseline_prob: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndependentColourMetrics {
+    pub total_evaluated: usize,
+    pub correct: usize,
+    pub incorrect: usize,
+    pub overall_accuracy: f64,
+    pub rolling_20_acc: f64,
+    pub rolling_50_acc: f64,
+    pub rolling_100_acc: f64,
+    pub brier_score: f64,
+    pub baseline_brier: f64,
+    pub brier_skill_score: f64,
+    pub log_loss: f64,
+    pub baseline_log_loss: f64,
+    pub dm_p_value: f64,
+    pub calibration_error: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndependentDigitMetrics {
+    pub total_evaluated: usize,
+    pub top1_hits: usize,
+    pub top2_hits: usize,
+    pub top3_hits: usize,
+    pub top1_accuracy: f64,
+    pub top2_accuracy: f64,
+    pub top3_accuracy: f64,
+    pub conditional_evaluated: usize,
+    pub conditional_top1_hits: usize,
+    pub conditional_top1_accuracy: f64,
+    pub digit_brier_score: f64,
+    pub baseline_digit_brier: f64,
+    pub digit_log_loss: f64,
+    pub baseline_digit_log_loss: f64,
+    pub dm_p_value: f64,
+    pub calibration_error: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SequentialPatternSummary {
+    pub last_20_digits: Vec<i32>,
+    pub last_50_digits: Vec<i32>,
+    pub last_100_digits: Vec<i32>,
+    pub top_repeated_transitions: Vec<DigitTransitionHighlight>,
+    pub consecutive_digit_repeats: usize,
+    pub expected_digit_repeats: f64,
+    pub digit_acf_lags: Vec<f64>,
+    pub ljung_box_q: f64,
+    pub ljung_box_p: f64,
+    pub change_point_z: f64,
+    pub change_point_p: f64,
+    pub change_point_detected: bool,
+    pub statistical_verdict: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResearchReasoning8Q {
+    pub why_colour_selected: String,
+    pub why_digit_selected: String,
+    pub influencing_observations: String,
+    pub sequential_evidence: String,
+    pub model_used: String,
+    pub theoretical_baseline: String,
+    pub uncertainty_assessment: String,
+    pub out_of_sample_skill_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NextColourForecast {
     pub target_round_id: String,
     pub forecast_ts: i64,
@@ -439,6 +534,17 @@ pub struct NextColourForecast {
     pub leading_estimate: String, // "RED", "GREEN", or "EQUILIBRIUM"
     pub leading_estimate_prob: f64,
     pub leading_margin_over_baseline: f64,
+    pub leading_digit: i32,
+    pub leading_digit_prob: f64,
+    pub leading_digit_conditional_prob: f64,
+    pub second_best_digit: i32,
+    pub third_best_digit: i32,
+    pub compatible_digits: Vec<CompatibleDigitCandidate>,
+    pub all_digits_detailed: Vec<CompatibleDigitCandidate>,
+    pub colour_performance: IndependentColourMetrics,
+    pub digit_performance: IndependentDigitMetrics,
+    pub sequential_patterns: Option<SequentialPatternSummary>,
+    pub reasoning_8q: Option<ResearchReasoning8Q>,
     pub research_intelligence_state: String, // "VALIDATED_EXPERIMENTAL_MODEL", "RESEARCH_IN_PROGRESS", "NO_VALIDATED_PREDICTIVE_SIGNAL"
     pub status_badge_color: String, // "GREEN", "YELLOW", "GREY"
     pub status_explanation: String,
@@ -647,6 +753,51 @@ pub struct PredictionSnapshot {
     pub error_diagnosis: Option<String>,
     pub evaluation_ts: Option<i64>,
     pub created_at: i64,
+    pub predicted_digit: Option<i32>,
+    pub predicted_digit_prob: Option<f64>,
+    pub predicted_top3_digits_json: Option<String>,
+    pub digit_outcome: Option<String>,
+    pub digit_brier_loss: Option<f64>,
+    pub digit_log_loss: Option<f64>,
+    pub evidence_window: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperPositionSplit {
+    pub id: i64,
+    pub round_id: String,
+    pub selected_colour: String,
+    pub colour_stake: f64,
+    pub colour_odds: f64,
+    pub selected_digit: i32,
+    pub digit_stake: f64,
+    pub digit_odds: f64,
+    pub colour_prob_entry: f64,
+    pub digit_prob_entry: f64,
+    pub model_version: String,
+    pub status: String,         // "PENDING", "SETTLED"
+    pub actual_digit: Option<i32>,
+    pub actual_color: Option<String>,
+    pub colour_outcome: String, // "PENDING", "WON", "LOST"
+    pub digit_outcome: String,  // "PENDING", "WON", "LOST"
+    pub colour_pnl: f64,
+    pub digit_pnl: f64,
+    pub combined_pnl: f64,
+    pub bankroll_after: f64,
+    pub created_at: i64,
+    pub settled_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePositionSplitRequest {
+    pub round_id: String,
+    pub selected_colour: String,
+    pub selected_digit: i32,
+    pub colour_stake: Option<f64>,
+    pub digit_stake: Option<f64>,
+    pub colour_prob_entry: Option<f64>,
+    pub digit_prob_entry: Option<f64>,
+    pub model_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

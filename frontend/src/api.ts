@@ -11,6 +11,7 @@ import {
   NextColourForecast,
   ObservationStatus,
   PaperBet,
+  PaperPositionSplit,
   PredictionSnapshot,
   ResearchMemoryEntry,
   Round,
@@ -235,4 +236,33 @@ export async function compareObservers(req: CompareObserverRequest): Promise<Mul
   });
   if (!res.ok) throw new Error(`Failed to compare observers: ${res.statusText}`);
   return res.json();
+}
+
+export async function fetchPositionSplits(): Promise<{ position_splits: PaperPositionSplit[]; max_drawdown: number }> {
+  const res = await fetch(`${BASE_URL}/position-splits`);
+  if (!res.ok) throw new Error(`Failed to fetch position splits: ${res.statusText}`);
+  return res.json();
+}
+
+export async function createPositionSplit(payload: {
+  round_id: string;
+  selected_colour: string;
+  selected_digit: number;
+  colour_stake?: number;
+  digit_stake?: number;
+  colour_prob_entry?: number;
+  digit_prob_entry?: number;
+  model_version?: string;
+}): Promise<PaperPositionSplit> {
+  const res = await fetch(`${BASE_URL}/position-splits`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Failed to submit position split: ${res.statusText}`);
+  }
+  const data = await res.json();
+  return data.position_split;
 }

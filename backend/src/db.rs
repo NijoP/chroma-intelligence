@@ -3,8 +3,48 @@ use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
 use crate::models::{
     AuditEntry, ConnectionTelemetry, EvidenceCapture, ObservationSyncEvent, PaperBet,
-    PredictionSnapshot, ResearchMemoryEntry, Round,
+    PaperPositionSplit, PredictionSnapshot, ResearchMemoryEntry, Round,
 };
+
+const PREDICTION_SNAPSHOT_COLS: &str = "id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
+    model_version, digit_probabilities_json, color_indicators_json,
+    baseline_probabilities_json, leading_color, leading_prob, status,
+    actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
+    error_diagnosis, evaluation_ts, created_at,
+    predicted_digit, predicted_digit_prob, predicted_top3_digits_json,
+    digit_outcome, digit_brier_loss, digit_log_loss, evidence_window";
+
+fn map_prediction_snapshot(row: &rusqlite::Row) -> Result<PredictionSnapshot> {
+    Ok(PredictionSnapshot {
+        id: row.get(0)?,
+        target_round_id: row.get(1)?,
+        creation_ts: row.get(2)?,
+        data_snapshot_id: row.get(3)?,
+        max_observed_round_id: row.get(4)?,
+        model_version: row.get(5)?,
+        digit_probabilities_json: row.get(6)?,
+        color_indicators_json: row.get(7)?,
+        baseline_probabilities_json: row.get(8)?,
+        leading_color: row.get(9)?,
+        leading_prob: row.get(10)?,
+        status: row.get(11)?,
+        actual_digit: row.get(12)?,
+        actual_color: row.get(13)?,
+        evaluated_outcome: row.get(14)?,
+        brier_loss: row.get(15)?,
+        log_loss: row.get(16)?,
+        error_diagnosis: row.get(17)?,
+        evaluation_ts: row.get(18)?,
+        created_at: row.get(19)?,
+        predicted_digit: row.get(20)?,
+        predicted_digit_prob: row.get(21)?,
+        predicted_top3_digits_json: row.get(22)?,
+        digit_outcome: row.get(23)?,
+        digit_brier_loss: row.get(24)?,
+        digit_log_loss: row.get(25)?,
+        evidence_window: row.get::<_, Option<i64>>(26)?.map(|v| v.max(0) as usize),
+    })
+}
 
 #[derive(Clone)]
 pub struct Database {
@@ -144,6 +184,50 @@ impl Database {
 
         // Ensure backward compatibility if rounds table existed before schema 001
         let _ = conn.execute("ALTER TABLE rounds ADD COLUMN game_profile_id TEXT NOT NULL DEFAULT 'DEFAULT_CP_V1'", []);
+
+        // Migration 6: Dual Colour + Digit Frozen Snapshots & Research Position Simulator (₹20 + ₹10 split)
+        if !applied_versions.contains(&6) {
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN predicted_digit INTEGER", []);
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN predicted_digit_prob REAL", []);
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN predicted_top3_digits_json TEXT", []);
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN digit_outcome TEXT", []);
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN digit_brier_loss REAL", []);
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN digit_log_loss REAL", []);
+            let _ = conn.execute("ALTER TABLE prediction_snapshots ADD COLUMN evidence_window INTEGER", []);
+
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS position_splits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    round_id TEXT NOT NULL,
+                    selected_colour TEXT NOT NULL,
+                    colour_stake REAL NOT NULL,
+                    colour_odds REAL NOT NULL,
+                    selected_digit INTEGER NOT NULL,
+                    digit_stake REAL NOT NULL,
+                    digit_odds REAL NOT NULL,
+                    colour_prob_entry REAL NOT NULL,
+                    digit_prob_entry REAL NOT NULL,
+                    model_version TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    actual_digit INTEGER,
+                    actual_color TEXT,
+                    colour_outcome TEXT NOT NULL,
+                    digit_outcome TEXT NOT NULL,
+                    colour_pnl REAL NOT NULL,
+                    digit_pnl REAL NOT NULL,
+                    combined_pnl REAL NOT NULL,
+                    bankroll_after REAL NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    settled_at INTEGER
+                );",
+            )?;
+
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (6, ?1, 'Dual Colour+Digit Snapshot Fields & Position Split Simulator')",
+                params![now],
+            )?;
+        }
 
         Ok(())
     }
@@ -574,9 +658,6 @@ impl Database {
                 ev.hash_sha256,
             ],
         )?;
-        // Ensure backward compatibility if rounds table existed before schema 001
-        let _ = conn.execute("ALTER TABLE rounds ADD COLUMN game_profile_id TEXT NOT NULL DEFAULT 'DEFAULT_CP_V1'", []);
-
         Ok(())
     }
 
@@ -713,8 +794,10 @@ impl Database {
                 model_version, digit_probabilities_json, color_indicators_json,
                 baseline_probabilities_json, leading_color, leading_prob, status,
                 actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
-                error_diagnosis, evaluation_ts, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                error_diagnosis, evaluation_ts, created_at,
+                predicted_digit, predicted_digit_prob, predicted_top3_digits_json,
+                digit_outcome, digit_brier_loss, digit_log_loss, evidence_window
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
             params![
                 snap.id,
                 snap.target_round_id,
@@ -736,6 +819,13 @@ impl Database {
                 snap.error_diagnosis,
                 snap.evaluation_ts,
                 snap.created_at,
+                snap.predicted_digit,
+                snap.predicted_digit_prob,
+                snap.predicted_top3_digits_json,
+                snap.digit_outcome,
+                snap.digit_brier_loss,
+                snap.digit_log_loss,
+                snap.evidence_window.map(|w| w as i64),
             ],
         )?;
         Ok(())
@@ -743,183 +833,60 @@ impl Database {
 
     pub fn get_latest_prediction_snapshot(&self) -> Result<Option<PredictionSnapshot>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
-                    model_version, digit_probabilities_json, color_indicators_json,
-                    baseline_probabilities_json, leading_color, leading_prob, status,
-                    actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
-                    error_diagnosis, evaluation_ts, created_at
-             FROM prediction_snapshots
+        let sql = format!(
+            "SELECT {} FROM prediction_snapshots
              WHERE status != 'INVALIDATED'
                AND max_observed_round_id IN (SELECT round_id FROM rounds WHERE data_partition = 'LIVE_WEB_OBSERVED')
              ORDER BY creation_ts DESC
              LIMIT 1",
-        )?;
-        let mut rows = stmt.query_map([], |row| {
-            Ok(PredictionSnapshot {
-                id: row.get(0)?,
-                target_round_id: row.get(1)?,
-                creation_ts: row.get(2)?,
-                data_snapshot_id: row.get(3)?,
-                max_observed_round_id: row.get(4)?,
-                model_version: row.get(5)?,
-                digit_probabilities_json: row.get(6)?,
-                color_indicators_json: row.get(7)?,
-                baseline_probabilities_json: row.get(8)?,
-                leading_color: row.get(9)?,
-                leading_prob: row.get(10)?,
-                status: row.get(11)?,
-                actual_digit: row.get(12)?,
-                actual_color: row.get(13)?,
-                evaluated_outcome: row.get(14)?,
-                brier_loss: row.get(15)?,
-                log_loss: row.get(16)?,
-                error_diagnosis: row.get(17)?,
-                evaluation_ts: row.get(18)?,
-                created_at: row.get(19)?,
-            })
-        })?;
-
-        if let Some(r) = rows.next() {
-            Ok(Some(r?))
-        } else {
-            Ok(None)
-        }
+            PREDICTION_SNAPSHOT_COLS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query_map([], map_prediction_snapshot)?;
+        Ok(rows.next().transpose()?)
     }
 
     pub fn get_pending_prediction_for_round(&self, round_id: &str) -> Result<Option<PredictionSnapshot>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
-                    model_version, digit_probabilities_json, color_indicators_json,
-                    baseline_probabilities_json, leading_color, leading_prob, status,
-                    actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
-                    error_diagnosis, evaluation_ts, created_at
-             FROM prediction_snapshots
+        let sql = format!(
+            "SELECT {} FROM prediction_snapshots
              WHERE target_round_id = ?1 AND status = 'PENDING'
              ORDER BY creation_ts DESC
              LIMIT 1",
-        )?;
-        let mut rows = stmt.query_map(params![round_id], |row| {
-            Ok(PredictionSnapshot {
-                id: row.get(0)?,
-                target_round_id: row.get(1)?,
-                creation_ts: row.get(2)?,
-                data_snapshot_id: row.get(3)?,
-                max_observed_round_id: row.get(4)?,
-                model_version: row.get(5)?,
-                digit_probabilities_json: row.get(6)?,
-                color_indicators_json: row.get(7)?,
-                baseline_probabilities_json: row.get(8)?,
-                leading_color: row.get(9)?,
-                leading_prob: row.get(10)?,
-                status: row.get(11)?,
-                actual_digit: row.get(12)?,
-                actual_color: row.get(13)?,
-                evaluated_outcome: row.get(14)?,
-                brier_loss: row.get(15)?,
-                log_loss: row.get(16)?,
-                error_diagnosis: row.get(17)?,
-                evaluation_ts: row.get(18)?,
-                created_at: row.get(19)?,
-            })
-        })?;
-
-        if let Some(r) = rows.next() {
-            Ok(Some(r?))
-        } else {
-            Ok(None)
-        }
+            PREDICTION_SNAPSHOT_COLS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query_map(params![round_id], map_prediction_snapshot)?;
+        Ok(rows.next().transpose()?)
     }
 
     pub fn get_prediction_snapshots(&self, limit: usize) -> Result<Vec<PredictionSnapshot>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
-                    model_version, digit_probabilities_json, color_indicators_json,
-                    baseline_probabilities_json, leading_color, leading_prob, status,
-                    actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
-                    error_diagnosis, evaluation_ts, created_at
-             FROM prediction_snapshots
+        let sql = format!(
+            "SELECT {} FROM prediction_snapshots
              WHERE max_observed_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
                AND target_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
              ORDER BY creation_ts DESC
              LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
-            Ok(PredictionSnapshot {
-                id: row.get(0)?,
-                target_round_id: row.get(1)?,
-                creation_ts: row.get(2)?,
-                data_snapshot_id: row.get(3)?,
-                max_observed_round_id: row.get(4)?,
-                model_version: row.get(5)?,
-                digit_probabilities_json: row.get(6)?,
-                color_indicators_json: row.get(7)?,
-                baseline_probabilities_json: row.get(8)?,
-                leading_color: row.get(9)?,
-                leading_prob: row.get(10)?,
-                status: row.get(11)?,
-                actual_digit: row.get(12)?,
-                actual_color: row.get(13)?,
-                evaluated_outcome: row.get(14)?,
-                brier_loss: row.get(15)?,
-                log_loss: row.get(16)?,
-                error_diagnosis: row.get(17)?,
-                evaluation_ts: row.get(18)?,
-                created_at: row.get(19)?,
-            })
-        })?;
-        let mut list = Vec::new();
-        for r in rows {
-            list.push(r?);
-        }
-        Ok(list)
+            PREDICTION_SNAPSHOT_COLS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![limit as i64], map_prediction_snapshot)?;
+        rows.collect()
     }
 
     pub fn get_latest_pending_prediction(&self) -> Result<Option<PredictionSnapshot>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, target_round_id, creation_ts, data_snapshot_id, max_observed_round_id,
-                    model_version, digit_probabilities_json, color_indicators_json,
-                    baseline_probabilities_json, leading_color, leading_prob, status,
-                    actual_digit, actual_color, evaluated_outcome, brier_loss, log_loss,
-                    error_diagnosis, evaluation_ts, created_at
-             FROM prediction_snapshots
+        let sql = format!(
+            "SELECT {} FROM prediction_snapshots
              WHERE status = 'PENDING'
              ORDER BY creation_ts DESC
              LIMIT 1",
-        )?;
-        let mut rows = stmt.query_map([], |row| {
-            Ok(PredictionSnapshot {
-                id: row.get(0)?,
-                target_round_id: row.get(1)?,
-                creation_ts: row.get(2)?,
-                data_snapshot_id: row.get(3)?,
-                max_observed_round_id: row.get(4)?,
-                model_version: row.get(5)?,
-                digit_probabilities_json: row.get(6)?,
-                color_indicators_json: row.get(7)?,
-                baseline_probabilities_json: row.get(8)?,
-                leading_color: row.get(9)?,
-                leading_prob: row.get(10)?,
-                status: row.get(11)?,
-                actual_digit: row.get(12)?,
-                actual_color: row.get(13)?,
-                evaluated_outcome: row.get(14)?,
-                brier_loss: row.get(15)?,
-                log_loss: row.get(16)?,
-                error_diagnosis: row.get(17)?,
-                evaluation_ts: row.get(18)?,
-                created_at: row.get(19)?,
-            })
-        })?;
-
-        if let Some(r) = rows.next() {
-            Ok(Some(r?))
-        } else {
-            Ok(None)
-        }
+            PREDICTION_SNAPSHOT_COLS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query_map([], map_prediction_snapshot)?;
+        Ok(rows.next().transpose()?)
     }
 
     pub fn reconcile_and_settle_prediction(
@@ -932,6 +899,24 @@ impl Database {
         ll: f64,
         diagnosis: &str,
     ) -> Result<bool> {
+        self.reconcile_and_settle_prediction_with_digit(
+            round_id, digit, color, outcome, brier, ll, diagnosis, None, None, None,
+        )
+    }
+
+    pub fn reconcile_and_settle_prediction_with_digit(
+        &self,
+        round_id: &str,
+        digit: i32,
+        color: &str,
+        outcome: &str,
+        brier: f64,
+        ll: f64,
+        diagnosis: &str,
+        digit_outcome: Option<&str>,
+        digit_brier: Option<f64>,
+        digit_ll: Option<f64>,
+    ) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
         let updated = conn.execute(
@@ -943,9 +928,12 @@ impl Database {
                  brier_loss = ?4,
                  log_loss = ?5,
                  error_diagnosis = ?6,
-                 evaluation_ts = ?7
-             WHERE target_round_id = ?8 AND status = 'PENDING'",
-            params![digit, color, outcome, brier, ll, diagnosis, now, round_id],
+                 evaluation_ts = ?7,
+                 digit_outcome = ?8,
+                 digit_brier_loss = ?9,
+                 digit_log_loss = ?10
+             WHERE target_round_id = ?11 AND status = 'PENDING'",
+            params![digit, color, outcome, brier, ll, diagnosis, now, digit_outcome, digit_brier, digit_ll, round_id],
         )?;
         Ok(updated > 0)
     }
@@ -961,6 +949,25 @@ impl Database {
         ll: f64,
         diagnosis: &str,
     ) -> Result<bool> {
+        self.reconcile_and_settle_prediction_by_id_with_digit(
+            snapshot_id, actual_round_id, digit, color, outcome, brier, ll, diagnosis, None, None, None,
+        )
+    }
+
+    pub fn reconcile_and_settle_prediction_by_id_with_digit(
+        &self,
+        snapshot_id: &str,
+        actual_round_id: &str,
+        digit: i32,
+        color: &str,
+        outcome: &str,
+        brier: f64,
+        ll: f64,
+        diagnosis: &str,
+        digit_outcome: Option<&str>,
+        digit_brier: Option<f64>,
+        digit_ll: Option<f64>,
+    ) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
         let updated = conn.execute(
@@ -973,11 +980,157 @@ impl Database {
                  brier_loss = ?5,
                  log_loss = ?6,
                  error_diagnosis = ?7,
-                 evaluation_ts = ?8
-             WHERE id = ?9 AND status = 'PENDING'",
-            params![actual_round_id, digit, color, outcome, brier, ll, diagnosis, now, snapshot_id],
+                 evaluation_ts = ?8,
+                 digit_outcome = ?9,
+                 digit_brier_loss = ?10,
+                 digit_log_loss = ?11
+             WHERE id = ?12 AND status = 'PENDING'",
+            params![actual_round_id, digit, color, outcome, brier, ll, diagnosis, now, digit_outcome, digit_brier, digit_ll, snapshot_id],
         )?;
         Ok(updated > 0)
+    }
+
+    // Section 8: ₹20 Colour + ₹10 Exact Digit Paper Research Position Simulator
+    pub fn insert_position_split(&self, pos: &PaperPositionSplit) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO position_splits (
+                round_id, selected_colour, colour_stake, colour_odds,
+                selected_digit, digit_stake, digit_odds,
+                colour_prob_entry, digit_prob_entry, model_version, status,
+                actual_digit, actual_color, colour_outcome, digit_outcome,
+                colour_pnl, digit_pnl, combined_pnl, bankroll_after,
+                created_at, settled_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            params![
+                pos.round_id, pos.selected_colour, pos.colour_stake, pos.colour_odds,
+                pos.selected_digit, pos.digit_stake, pos.digit_odds,
+                pos.colour_prob_entry, pos.digit_prob_entry, pos.model_version, pos.status,
+                pos.actual_digit, pos.actual_color, pos.colour_outcome, pos.digit_outcome,
+                pos.colour_pnl, pos.digit_pnl, pos.combined_pnl, pos.bankroll_after,
+                pos.created_at, pos.settled_at,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn get_position_splits(&self, limit: usize) -> Result<Vec<PaperPositionSplit>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, round_id, selected_colour, colour_stake, colour_odds,
+                    selected_digit, digit_stake, digit_odds,
+                    colour_prob_entry, digit_prob_entry, model_version, status,
+                    actual_digit, actual_color, colour_outcome, digit_outcome,
+                    colour_pnl, digit_pnl, combined_pnl, bankroll_after,
+                    created_at, settled_at
+             FROM position_splits
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(PaperPositionSplit {
+                id: r.get(0)?,
+                round_id: r.get(1)?,
+                selected_colour: r.get(2)?,
+                colour_stake: r.get(3)?,
+                colour_odds: r.get(4)?,
+                selected_digit: r.get(5)?,
+                digit_stake: r.get(6)?,
+                digit_odds: r.get(7)?,
+                colour_prob_entry: r.get(8)?,
+                digit_prob_entry: r.get(9)?,
+                model_version: r.get(10)?,
+                status: r.get(11)?,
+                actual_digit: r.get(12)?,
+                actual_color: r.get(13)?,
+                colour_outcome: r.get(14)?,
+                digit_outcome: r.get(15)?,
+                colour_pnl: r.get(16)?,
+                digit_pnl: r.get(17)?,
+                combined_pnl: r.get(18)?,
+                bankroll_after: r.get(19)?,
+                created_at: r.get(20)?,
+                settled_at: r.get(21)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn settle_pending_position_splits(&self, actual_round_id: &str, digit: i32, primary: &str, is_dual_violet: bool) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, round_id, selected_colour, colour_stake, colour_odds, selected_digit, digit_stake, digit_odds
+             FROM position_splits
+             WHERE status = 'PENDING' AND (round_id = ?1 OR id = (SELECT id FROM position_splits WHERE status = 'PENDING' ORDER BY created_at DESC, id DESC LIMIT 1))",
+        )?;
+        let pending: Vec<(i64, String, String, f64, f64, i32, f64, f64)> = stmt
+            .query_map(params![actual_round_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+            })?
+            .filter_map(|x| x.ok())
+            .collect();
+        drop(stmt);
+
+        if pending.is_empty() {
+            return Ok(0);
+        }
+
+        let last_settled_bankroll: f64 = conn
+            .query_row(
+                "SELECT bankroll_after FROM position_splits WHERE status = 'SETTLED' ORDER BY settled_at DESC, id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(10_000.0);
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut running_bankroll = last_settled_bankroll;
+        let mut settled_cnt = 0usize;
+        let rules = crate::game_rules::GameRuleConfig::default();
+
+        for (id, _, sel_col, c_stake, _, sel_dig, d_stake, d_odds) in pending {
+            let colour_won = sel_col == primary;
+            let eff_col_odds = rules.payout_multiplier_for_color(&sel_col, is_dual_violet);
+            let colour_pnl = if colour_won { c_stake * (eff_col_odds - 1.0) } else { -c_stake };
+            let digit_won = sel_dig == digit;
+            let digit_pnl = if digit_won { d_stake * (d_odds - 1.0) } else { -d_stake };
+            let combined_pnl = colour_pnl + digit_pnl;
+            running_bankroll += combined_pnl;
+            let actual_color_str = if is_dual_violet { format!("{}+VIOLET", primary) } else { primary.to_string() };
+
+            conn.execute(
+                "UPDATE position_splits
+                 SET status = 'SETTLED',
+                     round_id = ?1,
+                     colour_odds = ?2,
+                     actual_digit = ?3,
+                     actual_color = ?4,
+                     colour_outcome = ?5,
+                     digit_outcome = ?6,
+                     colour_pnl = ?7,
+                     digit_pnl = ?8,
+                     combined_pnl = ?9,
+                     bankroll_after = ?10,
+                     settled_at = ?11
+                 WHERE id = ?12",
+                params![
+                    actual_round_id,
+                    eff_col_odds,
+                    digit,
+                    actual_color_str,
+                    if colour_won { "WON" } else { "LOST" },
+                    if digit_won { "WON" } else { "LOST" },
+                    colour_pnl,
+                    digit_pnl,
+                    combined_pnl,
+                    running_bankroll,
+                    now,
+                    id,
+                ],
+            )?;
+            settled_cnt += 1;
+        }
+        Ok(settled_cnt)
     }
 
     pub fn count_prediction_snapshots(&self) -> Result<(usize, usize, usize)> {
@@ -1331,6 +1484,13 @@ mod tests {
             error_diagnosis: None,
             evaluation_ts: None,
             created_at: now,
+            predicted_digit: Some(7),
+            predicted_digit_prob: Some(0.14),
+            predicted_top3_digits_json: Some("[7,1,9]".to_string()),
+            digit_outcome: None,
+            digit_brier_loss: None,
+            digit_log_loss: None,
+            evidence_window: Some(10),
         };
 
         db.insert_prediction_snapshot(&snap).expect("Insert prediction snapshot failed");

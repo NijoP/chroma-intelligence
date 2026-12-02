@@ -102,6 +102,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     ? "bg-amber-400 animate-pulse"
                     : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                     ? "bg-cyan-400"
+                    : totalRounds > 0
+                    ? "bg-amber-400"
                     : "bg-slate-500"
                 }`}
               />
@@ -115,6 +117,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     ? "text-amber-400 font-bold"
                     : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                     ? "text-cyan-400 font-bold"
+                    : totalRounds > 0
+                    ? "text-amber-400 font-bold"
                     : "text-slate-400 font-bold"
                 }
               >
@@ -126,6 +130,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                   ? "SOURCE NOT VERIFIED"
                   : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                   ? "MANUAL OBSERVED"
+                  : totalRounds > 0
+                  ? `HISTORICAL ARCHIVE (${totalRounds})`
                   : "NO LIVE DATA"}
               </span>
             </div>
