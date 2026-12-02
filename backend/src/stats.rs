@@ -1,13 +1,14 @@
 use crate::models::{
     AccuracyTargetFeasibilityReport, AdaptiveColourResearchSummary, AdaptiveModelFamilyResult,
     AdvancedOptimizationPayload, AlternatingPatternIntelligence, CalibrationBucket, ChiSquareStats,
-    ColorIndicatorProb, ColorPatternStat, CompatibleDigitCandidate, ConfusionMatrix, DigitProb,
-    DigitRoleLeaders, DigitTransitionHighlight, DriftDiagnostic, FrequencyItem,
-    IndependentColourMetrics, IndependentDigitMetrics, ModelAuditResult, ModelEvaluation,
-    ModelForecastComparison, ModelPrediction, NextColourForecast, NextRoundExplanation,
-    PaperPredictionScore, RollingWindowStats, Round, RunsTestStats, SequentialPatternSummary,
-    StatsSummary, StreakBucketStats, StreakInfo, StreakIntelligence, TransitionMatrix,
-    WalkForwardFold, WindowColourAnalysis,
+    ColorIndicatorProb, ColorPatternStat, CompatibleDigitCandidate, ConfusionMatrix,
+    DigitModelComparison, DigitProb, DigitRoleLeaders, DigitTransitionHighlight, DriftDiagnostic,
+    FrequencyItem, IndependentColourMetrics, IndependentDigitMetrics, LosingStreakReport,
+    ModelAuditResult, ModelEvaluation, ModelForecastComparison, ModelPrediction,
+    NextColourForecast, NextRoundExplanation, PaperPredictionScore, PredictionSnapshot,
+    RollingWindowStats, Round, RunsTestStats, SequentialPatternSummary, StatsSummary,
+    StreakBucketStats, StreakInfo, StreakIntelligence, TransitionMatrix, WalkForwardFold,
+    WindowColourAnalysis,
 };
 
 pub fn compute_stats(rounds: &[Round]) -> StatsSummary {
@@ -2353,24 +2354,300 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
     }
 }
 
-/// Rescales within-parity Bayesian+Recent-20+Markov digit weights so Even sums to target_red & Odd sums to target_green.
-fn compute_coherent_digit_posterior(rounds: &[Round], target_red: f64, target_green: f64) -> [f64; 10] {
-    let base_d = causal_digit_posterior(rounds);
-    let r20 = causal_rolling_probs(rounds, 20);
-    let mut blended = [0.10f64; 10];
-    for d in 0..10 {
-        blended[d] = 0.70 * base_d[d] + 0.30 * r20[d];
+struct AdaptiveDigitBundle {
+    probs: [f64; 10],
+    selected_model_name: String,
+    comparisons: Vec<DigitModelComparison>,
+}
+
+fn eval_digit_estimator_probs(digits: &[usize], code: &str) -> [f64; 10] {
+    let n = digits.len();
+    if n == 0 {
+        return [0.10f64; 10];
     }
-    let even_sum: f64 = [0usize, 2, 4, 6, 8].iter().map(|&d| blended[d]).sum::<f64>().max(1e-9);
-    let odd_sum: f64 = [1usize, 3, 5, 7, 9].iter().map(|&d| blended[d]).sum::<f64>().max(1e-9);
-    let mut out = [0.10f64; 10];
+    match code {
+        "DIGIT_CUM_5" => {
+            let mut cnt = [0usize; 10];
+            for &d in digits { cnt[d] += 1; }
+            let denom = n as f64 + 50.0;
+            let mut out = [0.10f64; 10];
+            for d in 0..10 { out[d] = (cnt[d] as f64 + 5.0) / denom; }
+            out
+        }
+        "DIGIT_ROLLING_20" => {
+            let sub = &digits[n.saturating_sub(20)..];
+            let mut cnt = [0usize; 10];
+            for &d in sub { cnt[d] += 1; }
+            let denom = sub.len() as f64 + 10.0;
+            let mut out = [0.10f64; 10];
+            for d in 0..10 { out[d] = (cnt[d] as f64 + 1.0) / denom; }
+            out
+        }
+        "DIGIT_ROLLING_50" => {
+            let sub = &digits[n.saturating_sub(50)..];
+            let mut cnt = [0usize; 10];
+            for &d in sub { cnt[d] += 1; }
+            let denom = sub.len() as f64 + 20.0;
+            let mut out = [0.10f64; 10];
+            for d in 0..10 { out[d] = (cnt[d] as f64 + 2.0) / denom; }
+            out
+        }
+        "DIGIT_EWMA_095" => {
+            let mut w = [1.0f64; 10];
+            let mut tot = 10.0f64;
+            let mut cur = 1.0f64;
+            for &d in digits.iter().rev() {
+                w[d] += cur;
+                tot += cur;
+                cur *= 0.95;
+            }
+            let mut out = [0.10f64; 10];
+            for d in 0..10 { out[d] = w[d] / tot; }
+            out
+        }
+        "DIGIT_MARKOV_1" => {
+            let prev = digits[n - 1];
+            let mut cnt = [0usize; 10];
+            let mut m_tot = 0usize;
+            for i in 1..n {
+                if digits[i - 1] == prev {
+                    cnt[digits[i]] += 1;
+                    m_tot += 1;
+                }
+            }
+            let denom = m_tot as f64 + 20.0;
+            let mut out = [0.10f64; 10];
+            for d in 0..10 { out[d] = (cnt[d] as f64 + 2.0) / denom; }
+            out
+        }
+        _ => [0.10f64; 10],
+    }
+}
+
+/// Evaluates 5 causal 10-digit models via walk-forward multiclass Brier, selects the strongest OOS
+/// estimator, and rescales Even/Odd parity groups coherently to match target_red & target_green.
+fn compute_adaptive_digit_bundle(rounds: &[Round], target_red: f64, target_green: f64) -> AdaptiveDigitBundle {
+    let digits: Vec<usize> = rounds
+        .iter()
+        .filter_map(|r| r.digit.filter(|d| (0..=9).contains(d)).map(|d| d as usize))
+        .collect();
+    let n = digits.len();
+    let warmup = if n > 30 { 30 } else if n > 5 { 5 } else { 1 };
+    let oos_cnt = n.saturating_sub(warmup);
+
+    let specs = [
+        ("DIGIT_CUM_5", "Cumulative Dirichlet (alpha=5)"),
+        ("DIGIT_ROLLING_20", "Rolling Window (Last 20 Digits)"),
+        ("DIGIT_ROLLING_50", "Rolling Window (Last 50 Digits)"),
+        ("DIGIT_EWMA_095", "Exponentially Weighted Digits (λ=0.95)"),
+        ("DIGIT_MARKOV_1", "1st-Order Digit Markov"),
+    ];
+    let m_cnt = specs.len();
+    let mut brier_sums = vec![0.0f64; m_cnt];
+    let mut ll_sums = vec![0.0f64; m_cnt];
+    let mut top1_hits = vec![0usize; m_cnt];
+    let mut top3_hits = vec![0usize; m_cnt];
+    let mut diffs: Vec<Vec<f64>> = vec![Vec::new(); m_cnt];
+
+    if n > warmup {
+        for t in warmup..n {
+            let hist = &digits[0..t];
+            let true_d = digits[t];
+            for j in 0..m_cnt {
+                let p_d = eval_digit_estimator_probs(hist, specs[j].0);
+                let mut rank: Vec<usize> = (0..10).collect();
+                rank.sort_by(|&a, &b| p_d[b].partial_cmp(&p_d[a]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.cmp(&b)));
+                if rank[0] == true_d { top1_hits[j] += 1; }
+                if rank[..3].contains(&true_d) { top3_hits[j] += 1; }
+                let bs: f64 = (0..10).map(|d| (p_d[d] - if d == true_d { 1.0 } else { 0.0 }).powi(2)).sum();
+                brier_sums[j] += bs;
+                diffs[j].push(0.90 - bs);
+                ll_sums[j] += -(p_d[true_d].max(1e-6)).ln();
+            }
+        }
+    }
+
+    let sel_idx = if oos_cnt >= 5 {
+        (0..m_cnt)
+            .min_by(|&a, &b| {
+                let ba = brier_sums[a] / oos_cnt as f64;
+                let bb = brier_sums[b] / oos_cnt as f64;
+                ba.partial_cmp(&bb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| (ll_sums[a] / oos_cnt as f64).partial_cmp(&(ll_sums[b] / oos_cnt as f64)).unwrap_or(std::cmp::Ordering::Equal))
+            })
+            .unwrap_or(3)
+    } else {
+        3 // EWMA default until 5 OOS samples
+    };
+
+    let mut comparisons = Vec::with_capacity(m_cnt);
+    let mut winning_raw = [0.10f64; 10];
+    for j in 0..m_cnt {
+        let cur_p = eval_digit_estimator_probs(&digits, specs[j].0);
+        if j == sel_idx {
+            winning_raw = cur_p;
+        }
+        let top_d = (0..10)
+            .max_by(|&a, &b| cur_p[a].partial_cmp(&cur_p[b]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.cmp(&a)))
+            .unwrap_or(0);
+        let avg_b = if oos_cnt > 0 { brier_sums[j] / oos_cnt as f64 } else { 0.90 };
+        let avg_ll = if oos_cnt > 0 { ll_sums[j] / oos_cnt as f64 } else { 10.0f64.ln() };
+        comparisons.push(DigitModelComparison {
+            model_id: specs[j].0.to_string(),
+            model_name: specs[j].1.to_string(),
+            top_digit: top_d as i32,
+            top_digit_prob: cur_p[top_d],
+            oos_evaluated: oos_cnt,
+            oos_top1_hits: top1_hits[j],
+            oos_top1_acc: if oos_cnt > 0 { top1_hits[j] as f64 / oos_cnt as f64 } else { 0.10 },
+            oos_top3_acc: if oos_cnt > 0 { top3_hits[j] as f64 / oos_cnt as f64 } else { 0.30 },
+            oos_brier: avg_b,
+            oos_log_loss: avg_ll,
+            brier_skill_score: 1.0 - (avg_b / 0.90),
+            dm_p_value: paired_loss_dm_p_value(&diffs[j]),
+            is_selected: j == sel_idx,
+        });
+    }
+
+    // Rescale Even/Odd parity weights so Even sums to target_red & Odd sums to target_green
+    let even_sum: f64 = [0usize, 2, 4, 6, 8].iter().map(|&d| winning_raw[d]).sum::<f64>().max(1e-9);
+    let odd_sum: f64 = [1usize, 3, 5, 7, 9].iter().map(|&d| winning_raw[d]).sum::<f64>().max(1e-9);
+    let mut probs = [0.10f64; 10];
     for &d in &[0usize, 2, 4, 6, 8] {
-        out[d] = target_red * (blended[d] / even_sum);
+        probs[d] = target_red * (winning_raw[d] / even_sum);
     }
     for &d in &[1usize, 3, 5, 7, 9] {
-        out[d] = target_green * (blended[d] / odd_sum);
+        probs[d] = target_green * (winning_raw[d] / odd_sum);
     }
-    out
+
+    AdaptiveDigitBundle {
+        probs,
+        selected_model_name: specs[sel_idx].1.to_string(),
+        comparisons,
+    }
+}
+
+/// Computes complete chronological losing-streak & A/B/C/D outcome analytics over ALL settled snapshots.
+pub fn compute_losing_streak_report(
+    settled_asc: &[PredictionSnapshot],
+    cp: &IndependentColourMetrics,
+    ar: Option<&AdaptiveColourResearchSummary>,
+) -> LosingStreakReport {
+    let total = settled_asc.len();
+    let mut c_eval = 0usize;
+    let mut d_eval = 0usize;
+    let mut cur_c_loss = 0usize;
+    let mut max_c_loss = 0usize;
+    let mut cur_d_loss = 0usize;
+    let mut max_d_loss = 0usize;
+    let mut cur_comb_loss = 0usize;
+    let mut max_comb_loss = 0usize;
+
+    let (mut both_wrong, mut col_only, mut dig_only, mut both_ok) = (0usize, 0usize, 0usize, 0usize);
+    let mut c_outcomes: Vec<bool> = Vec::new();
+    let mut brier_vec: Vec<f64> = Vec::new();
+    let mut ll_vec: Vec<f64> = Vec::new();
+    let mut cal_vec: Vec<f64> = Vec::new();
+
+    for s in settled_asc {
+        let c_known = s.evaluated_outcome.is_some();
+        let c_ok = s.evaluated_outcome.as_deref() == Some("CORRECT");
+        let d_known = s.predicted_digit.is_some() && s.digit_outcome.is_some();
+        let d_ok = s.digit_outcome.as_deref() == Some("TOP1_HIT");
+
+        if c_known {
+            c_eval += 1;
+            c_outcomes.push(c_ok);
+            cur_c_loss = if c_ok { 0 } else { cur_c_loss + 1 };
+            max_c_loss = max_c_loss.max(cur_c_loss);
+            if let Some(bs) = s.brier_loss { brier_vec.push(bs); }
+            if let Some(ll) = s.log_loss { ll_vec.push(ll); }
+            cal_vec.push((s.leading_prob - if c_ok { 1.0 } else { 0.0 }).abs());
+        }
+        if d_known {
+            d_eval += 1;
+            cur_d_loss = if d_ok { 0 } else { cur_d_loss + 1 };
+            max_d_loss = max_d_loss.max(cur_d_loss);
+        }
+        if c_known {
+            let any_hit = c_ok || (d_known && d_ok);
+            cur_comb_loss = if any_hit { 0 } else { cur_comb_loss + 1 };
+            max_comb_loss = max_comb_loss.max(cur_comb_loss);
+            match (c_ok, d_ok) {
+                (false, false) => both_wrong += 1,
+                (true, false) => col_only += 1,
+                (false, true) => dig_only += 1,
+                (true, true) => both_ok += 1,
+            }
+        }
+    }
+
+    let denom = c_eval.max(1) as f64;
+    let loss_slice_start = c_outcomes.len().saturating_sub(cur_c_loss.max(10));
+    let loss_slice = &c_outcomes[loss_slice_start..];
+    let loss_rolling_acc = if loss_slice.is_empty() { 0.50 } else { loss_slice.iter().filter(|&&x| x).count() as f64 / loss_slice.len() as f64 };
+    let pre_end = loss_slice_start;
+    let pre_start = pre_end.saturating_sub(20);
+    let pre_slice = &c_outcomes[pre_start..pre_end];
+    let pre_acc = if pre_slice.is_empty() { cp.overall_accuracy } else { pre_slice.iter().filter(|&&x| x).count() as f64 / pre_slice.len() as f64 };
+    let post_slice = &c_outcomes[c_outcomes.len().saturating_sub(10)..];
+    let post_acc = if post_slice.is_empty() { 0.50 } else { post_slice.iter().filter(|&&x| x).count() as f64 / post_slice.len() as f64 };
+
+    let tail_b = &brier_vec[brier_vec.len().saturating_sub(cur_c_loss.max(10))..];
+    let loss_brier = if tail_b.is_empty() { cp.brier_score } else { tail_b.iter().sum::<f64>() / tail_b.len() as f64 };
+    let tail_ll = &ll_vec[ll_vec.len().saturating_sub(cur_c_loss.max(10))..];
+    let loss_ll = if tail_ll.is_empty() { cp.log_loss } else { tail_ll.iter().sum::<f64>() / tail_ll.len() as f64 };
+    let tail_cal = &cal_vec[cal_vec.len().saturating_sub(cur_c_loss.max(10))..];
+    let loss_cal = if tail_cal.is_empty() { cp.calibration_error } else { tail_cal.iter().sum::<f64>() / tail_cal.len() as f64 };
+
+    let warning = if cur_c_loss >= 4 || cp.brier_skill_score < -0.02 {
+        Some(format!(
+            "RESEARCH WARNING: {} consecutive colour losses (longest {}), recent losing-window Brier {:.4} vs 0.2500 null (OOS BSS {:+.2}%). Do NOT increase stakes or force colour reversal.",
+            cur_c_loss, max_c_loss, loss_brier, cp.brier_skill_score * 100.0
+        ))
+    } else {
+        None
+    };
+
+    let mut notes = vec![
+        format!("Ledger population: {} total settled snapshots ({} colour-evaluated, {} exact-digit-evaluated).", total, c_eval, d_eval),
+        format!("Recent calibration error {:.3}; colour OOS Brier {:.4} vs 0.2500 null (DM p={:.3}).", loss_cal, cp.brier_score, cp.dm_p_value),
+        format!("Pre-window 20-round accuracy {:.1}% vs recent losing-window accuracy {:.1}%.", pre_acc * 100.0, loss_rolling_acc * 100.0),
+    ];
+    if let Some(a) = ar {
+        if a.model_disagreement_ratio >= 0.30 {
+            notes.push(format!("High model disagreement ({} RED vs {} GREEN) indicates regime uncertainty rather than reliable signal.", a.models_picking_red, a.models_picking_green));
+        }
+    }
+
+    LosingStreakReport {
+        total_settled_snapshots: total,
+        colour_evaluated_count: c_eval,
+        digit_evaluated_count: d_eval,
+        current_colour_loss_streak: cur_c_loss,
+        longest_colour_loss_streak: max_c_loss,
+        current_digit_miss_streak: cur_d_loss,
+        longest_digit_miss_streak: max_d_loss,
+        current_combined_miss_streak: cur_comb_loss,
+        longest_combined_miss_streak: max_comb_loss,
+        both_incorrect_count: both_wrong,
+        both_incorrect_pct: both_wrong as f64 / denom,
+        colour_only_correct_count: col_only,
+        colour_only_correct_pct: col_only as f64 / denom,
+        digit_only_correct_count: dig_only,
+        digit_only_correct_pct: dig_only as f64 / denom,
+        both_correct_count: both_ok,
+        both_correct_pct: both_ok as f64 / denom,
+        loss_period_rolling_acc: loss_rolling_acc,
+        pre_streak_acc: pre_acc,
+        post_streak_acc: post_acc,
+        loss_period_brier: loss_brier,
+        loss_period_log_loss: loss_ll,
+        loss_period_calibration_error: loss_cal,
+        degradation_warning: warning,
+        failure_diagnosis_notes: notes,
+    }
 }
 
 pub fn compute_next_colour_forecast(
@@ -2382,19 +2659,16 @@ pub fn compute_next_colour_forecast(
     let total = rounds.len();
     let now = chrono::Utc::now().timestamp_millis();
 
-    // 1. Causal Adaptive Colour Research Engine (Multi-Window 5..All + Model Families A..H)
+    // 1. Causal Adaptive Colour & Digit Research Engine
     let adaptive_bundle = compute_adaptive_colour_research_bundle(rounds);
     let active_model_name = adaptive_bundle.summary.selected_model_name.clone();
     let (_, digit_counts, valid_digits) = causal_dirichlet_alpha_probs(rounds, 5.0);
-    let p_digits = if rounds.is_empty() {
-        [0.10f64; 10]
-    } else {
-        compute_coherent_digit_posterior(
-            rounds,
-            adaptive_bundle.summary.selected_prob_red,
-            adaptive_bundle.summary.selected_prob_green,
-        )
-    };
+    let digit_bundle = compute_adaptive_digit_bundle(
+        rounds,
+        adaptive_bundle.summary.selected_prob_red,
+        adaptive_bundle.summary.selected_prob_green,
+    );
+    let p_digits = if rounds.is_empty() { [0.10f64; 10] } else { digit_bundle.probs };
     let n_float = valid_digits as f64;
     let mut digit_probabilities = Vec::with_capacity(10);
 
@@ -2423,6 +2697,7 @@ pub fn compute_next_colour_forecast(
             count_observed: count,
             ci_lower,
             ci_upper,
+            prob_delta_from_prev: 0.0,
         });
     }
 
@@ -2451,6 +2726,7 @@ pub fn compute_next_colour_forecast(
     let (g_ci_l, g_ci_u) = calc_color_ci(green_count, total);
     let (v_ci_l, v_ci_u) = calc_color_ci(violet_count, total);
 
+    let rules = crate::game_rules::GameRuleConfig::default();
     let color_indicators = vec![
         ColorIndicatorProb {
             color: "RED".to_string(),
@@ -2459,7 +2735,7 @@ pub fn compute_next_colour_forecast(
             ci_lower: r_ci_l,
             ci_upper: r_ci_u,
             digits_contributing: vec![0, 2, 4, 6, 8],
-            payout_multiplier: 1.96,
+            payout_multiplier: rules.payout_multiplier_for_color("RED", false),
         },
         ColorIndicatorProb {
             color: "GREEN".to_string(),
@@ -2468,7 +2744,7 @@ pub fn compute_next_colour_forecast(
             ci_lower: g_ci_l,
             ci_upper: g_ci_u,
             digits_contributing: vec![1, 3, 5, 7, 9],
-            payout_multiplier: 1.96,
+            payout_multiplier: rules.payout_multiplier_for_color("GREEN", false),
         },
         ColorIndicatorProb {
             color: "VIOLET".to_string(),
@@ -2477,7 +2753,7 @@ pub fn compute_next_colour_forecast(
             ci_lower: v_ci_l,
             ci_upper: v_ci_u,
             digits_contributing: vec![0, 5],
-            payout_multiplier: 4.50,
+            payout_multiplier: rules.payout_multiplier_for_color("VIOLET", false),
         },
     ];
 
@@ -2744,6 +3020,10 @@ pub fn compute_next_colour_forecast(
         self_improvement: None,
         previous_prediction_diff: None,
         adaptive_research: Some(adaptive_summary),
+        selected_digit_model_name: digit_bundle.selected_model_name,
+        digit_model_comparison: digit_bundle.comparisons,
+        losing_streak_report: None,
+        last_processed_round_id: max_observed_round_id.clone(),
         verified_observation_count: total,
         max_observed_round_id,
         data_snapshot_version,

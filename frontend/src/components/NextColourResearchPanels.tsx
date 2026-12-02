@@ -15,7 +15,7 @@ import {
   NextColourForecast,
   PaperPositionSplit,
 } from "../types";
-import { createPositionSplit } from "../api";
+import { controlPaperSimulator, createPositionSplit } from "../api";
 import { useChromaData } from "../context/ChromaSyncContext";
 
 interface NextColourResearchPanelsProps {
@@ -29,7 +29,8 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
   authoritativeTargetRound,
   isArchiveFallback,
 }) => {
-  const { splitSummary, snapshots, refreshLedgerAndSplits } = useChromaData();
+  const { splitSummary, snapshots, paperSimDashboard, refreshLedgerAndSplits } = useChromaData();
+  const [simActionLoading, setSimActionLoading] = useState(false);
   const [seqWindow, setSeqWindow] = useState<5 | 10 | 20 | 50 | 100>(20);
   const [selectedDigit, setSelectedDigit] = useState<number>(forecast.leading_digit ?? 1);
   const [colourStake, setColourStake] = useState<number>(20);
@@ -516,6 +517,7 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                   <th className="py-2 px-2">Hist %</th>
                   <th className="py-2 px-2">Recent-20</th>
                   <th className="py-2 px-2">Smoothed P(d)</th>
+                  <th className="py-2 px-2">Δ Prev (pp)</th>
                   <th className="py-2 px-2">P(d | Colour)</th>
                   <th className="py-2 px-2">95% Wilson CI</th>
                 </tr>
@@ -523,6 +525,8 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
               <tbody className="divide-y divide-slate-800/60 text-slate-300">
                 {allDigits.map((d) => {
                   const isCompat = compatList.some((c) => c.digit === d.digit);
+                  const dpRaw = forecast.digit_probabilities.find((x) => x.digit === d.digit);
+                  const deltaPp = (dpRaw?.prob_delta_from_prev ?? 0) * 100;
                   return (
                     <tr key={d.digit} className={isCompat ? "bg-slate-950/60" : "opacity-75"}>
                       <td className="py-1.5 px-2 font-bold">
@@ -534,6 +538,9 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                       <td className="py-1.5 px-2">{(d.historical_freq * 100).toFixed(1)}%</td>
                       <td className="py-1.5 px-2">{d.recent_count_20}</td>
                       <td className="py-1.5 px-2 font-bold text-slate-100">{(d.probability * 100).toFixed(2)}%</td>
+                      <td className={`py-1.5 px-2 ${deltaPp >= 0 ? "text-emerald-400" : "text-amber-400"}`}>
+                        {deltaPp >= 0 ? "+" : ""}{deltaPp.toFixed(2)}
+                      </td>
                       <td className="py-1.5 px-2 text-cyan-300">{(d.conditional_prob_given_color * 100).toFixed(1)}%</td>
                       <td className="py-1.5 px-2 text-slate-400">
                         [{(d.ci_lower * 100).toFixed(1)}% - {(d.ci_upper * 100).toFixed(1)}%]
@@ -541,6 +548,55 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                     </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Adaptive 10-Digit Model Comparison (OOS Multiclass Brier) */}
+        {forecast.digit_model_comparison && forecast.digit_model_comparison.length > 0 && (
+          <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 overflow-x-auto text-[11px] font-mono">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[10px] text-slate-400 uppercase font-bold">
+                10-Digit Model Comparison (Walk-Forward Multiclass Brier vs 10% Uniform Baseline)
+              </span>
+              <span className="text-[10px] text-cyan-300">
+                Active Digit Engine: {forecast.selected_digit_model_name}
+              </span>
+            </div>
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-800 text-slate-500">
+                  <th className="py-1 px-2">Estimator</th>
+                  <th className="py-1 px-2">Top Digit</th>
+                  <th className="py-1 px-2">Top-1 Acc</th>
+                  <th className="py-1 px-2">Top-3 Acc</th>
+                  <th className="py-1 px-2">Brier</th>
+                  <th className="py-1 px-2">BSS</th>
+                  <th className="py-1 px-2">DM p</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                {forecast.digit_model_comparison.map((dm) => (
+                  <tr key={dm.model_id} className={dm.is_selected ? "bg-cyan-500/10" : ""}>
+                    <td className="py-1 px-2 font-bold text-slate-100">
+                      {dm.model_name}{" "}
+                      {dm.is_selected && (
+                        <span className="ml-1 px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px]">
+                          ACTIVE
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-1 px-2">D{dm.top_digit} ({(dm.top_digit_prob * 100).toFixed(1)}%)</td>
+                    <td className="py-1 px-2">{(dm.oos_top1_acc * 100).toFixed(1)}% ({dm.oos_top1_hits}/{dm.oos_evaluated})</td>
+                    <td className="py-1 px-2">{(dm.oos_top3_acc * 100).toFixed(1)}%</td>
+                    <td className="py-1 px-2">{dm.oos_brier.toFixed(4)}</td>
+                    <td className={`py-1 px-2 ${dm.brier_skill_score > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                      {(dm.brier_skill_score * 100).toFixed(2)}%
+                    </td>
+                    <td className="py-1 px-2">{dm.dm_p_value.toFixed(3)}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -754,6 +810,224 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* E3. LOSING-STREAK INTELLIGENCE (FULL CHRONOLOGICAL DB)    */}
+      {/* ========================================================= */}
+      {forecast.losing_streak_report && (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+                LOSING-STREAK INTELLIGENCE &amp; OUTCOME AUDIT (FULL LEDGER)
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Chronological audit across all {forecast.losing_streak_report.total_settled_snapshots} settled snapshots ({forecast.losing_streak_report.colour_evaluated_count} colour / {forecast.losing_streak_report.digit_evaluated_count} digit)
+              </p>
+            </div>
+            <span className="text-xs px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300">
+              Loss-Period Brier: {forecast.losing_streak_report.loss_period_brier.toFixed(4)} • Cal Err: {forecast.losing_streak_report.loss_period_calibration_error.toFixed(3)}
+            </span>
+          </div>
+
+          {forecast.losing_streak_report.degradation_warning && (
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+              {forecast.losing_streak_report.degradation_warning}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">COLOUR LOSS STREAK</span>
+              <span className="text-base font-bold text-rose-400">
+                {forecast.losing_streak_report.current_colour_loss_streak} <span className="text-[10px] text-slate-400">/ max {forecast.losing_streak_report.longest_colour_loss_streak}</span>
+              </span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">DIGIT MISS STREAK</span>
+              <span className="text-base font-bold text-amber-300">
+                {forecast.losing_streak_report.current_digit_miss_streak} <span className="text-[10px] text-slate-400">/ max {forecast.losing_streak_report.longest_digit_miss_streak}</span>
+              </span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">COMBINED MISS</span>
+              <span className="text-base font-bold text-slate-200">
+                {forecast.losing_streak_report.current_combined_miss_streak} <span className="text-[10px] text-slate-400">/ max {forecast.losing_streak_report.longest_combined_miss_streak}</span>
+              </span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">A: BOTH WRONG</span>
+              <span className="font-bold text-rose-400">
+                {forecast.losing_streak_report.both_incorrect_count} ({(forecast.losing_streak_report.both_incorrect_pct * 100).toFixed(1)}%)
+              </span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">B: COL ONLY OK</span>
+              <span className="font-bold text-amber-300">
+                {forecast.losing_streak_report.colour_only_correct_count} ({(forecast.losing_streak_report.colour_only_correct_pct * 100).toFixed(1)}%)
+              </span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">C: DIG ONLY OK</span>
+              <span className="font-bold text-cyan-300">
+                {forecast.losing_streak_report.digit_only_correct_count} ({(forecast.losing_streak_report.digit_only_correct_pct * 100).toFixed(1)}%)
+              </span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">D: BOTH CORRECT</span>
+              <span className="font-bold text-emerald-400">
+                {forecast.losing_streak_report.both_correct_count} ({(forecast.losing_streak_report.both_correct_pct * 100).toFixed(1)}%)
+              </span>
+            </div>
+          </div>
+
+          <ul className="text-[11px] text-slate-400 list-disc list-inside space-y-0.5">
+            {forecast.losing_streak_report.failure_diagnosis_notes.map((n, i) => (
+              <li key={i}>{n}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* F1. AUTOMATED PERSISTENT PAPER BETTING SIMULATOR (₹300->₹1K) */}
+      {/* ========================================================= */}
+      {paperSimDashboard && (
+        <div className="bg-slate-900 border border-emerald-500/30 rounded-xl p-5 shadow-lg space-y-4 font-mono">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div>
+              <div className="flex items-center space-x-2">
+                <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+                  AUTOMATED PERSISTENT PAPER BETTING SIMULATOR (₹{paperSimDashboard.session.starting_bankroll} → ₹{paperSimDashboard.session.target_bankroll})
+                </h3>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                  paperSimDashboard.session.status === "ACTIVE"
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                    : paperSimDashboard.session.status === "TARGET_REACHED"
+                    ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
+                    : "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                }`}>
+                  {paperSimDashboard.session.status}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Auto-simulates ₹{paperSimDashboard.session.colour_stake} Colour + ₹{paperSimDashboard.session.digit_stake} Digit on every newly frozen prediction • Payout: {paperSimDashboard.session.payout_config_version} ({paperSimDashboard.session.payout_basis})
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {paperSimDashboard.session.status === "ACTIVE" && (
+                <button
+                  type="button"
+                  disabled={simActionLoading}
+                  onClick={async () => { setSimActionLoading(true); await controlPaperSimulator("PAUSE"); await refreshLedgerAndSplits(); setSimActionLoading(false); }}
+                  className="px-2.5 py-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 cursor-pointer"
+                >
+                  Pause
+                </button>
+              )}
+              {paperSimDashboard.session.status === "PAUSED" && (
+                <button
+                  type="button"
+                  disabled={simActionLoading}
+                  onClick={async () => { setSimActionLoading(true); await controlPaperSimulator("RESUME"); await refreshLedgerAndSplits(); setSimActionLoading(false); }}
+                  className="px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 cursor-pointer"
+                >
+                  Resume
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={simActionLoading}
+                onClick={async () => { setSimActionLoading(true); await controlPaperSimulator("NEW_SESSION"); await refreshLedgerAndSplits(); setSimActionLoading(false); }}
+                className="px-2.5 py-1 rounded bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+              >
+                New ₹300 Session
+              </button>
+            </div>
+          </div>
+
+          {paperSimDashboard.stats.drawdown_warning && (
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+              {paperSimDashboard.stats.drawdown_warning}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-xs">
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">CURRENT BANKROLL</span>
+              <span className="text-base font-bold text-emerald-400">₹{paperSimDashboard.session.current_bankroll.toFixed(2)}</span>
+              <span className="text-[10px] text-slate-500 block">Target: ₹{paperSimDashboard.session.target_bankroll}</span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">AVAIL / RESERVED</span>
+              <span className="font-bold text-slate-100">₹{paperSimDashboard.session.available_bankroll.toFixed(0)} / ₹{paperSimDashboard.session.reserved_bankroll.toFixed(0)}</span>
+              <span className="text-[10px] text-slate-500 block">Pending: {paperSimDashboard.stats.pending_count}</span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">CUMULATIVE PNL</span>
+              <span className={`text-base font-bold ${paperSimDashboard.stats.cumulative_pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                {paperSimDashboard.stats.cumulative_pnl >= 0 ? `+₹${paperSimDashboard.stats.cumulative_pnl.toFixed(2)}` : `-₹${Math.abs(paperSimDashboard.stats.cumulative_pnl).toFixed(2)}`}
+              </span>
+              <span className="text-[10px] text-slate-500 block">Settled: {paperSimDashboard.stats.total_settled}</span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">COLOUR / DIGIT W-L</span>
+              <span className="font-bold text-slate-200">
+                C {paperSimDashboard.stats.colour_wins}W-{paperSimDashboard.stats.colour_losses}L • D {paperSimDashboard.stats.digit_hits}H-{paperSimDashboard.stats.digit_misses}M
+              </span>
+              <span className="text-[10px] text-slate-500 block">Return: ₹{paperSimDashboard.stats.total_gross_return.toFixed(0)}</span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">MAX DRAWDOWN</span>
+              <span className="font-bold text-amber-400">₹{paperSimDashboard.stats.max_drawdown.toFixed(2)}</span>
+              <span className="text-[10px] text-slate-500 block">Loss Streak: {paperSimDashboard.stats.current_loss_streak} (max {paperSimDashboard.stats.longest_loss_streak})</span>
+            </div>
+            <div className="p-2.5 rounded bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-500 block">GOAL PROGRESS</span>
+              <span className="font-bold text-cyan-300">{paperSimDashboard.stats.progress_pct.toFixed(1)}%</span>
+              <div className="w-full h-1.5 bg-slate-800 rounded mt-1 overflow-hidden">
+                <div className="h-full bg-cyan-400" style={{ width: `${paperSimDashboard.stats.progress_pct}%` }} />
+              </div>
+            </div>
+          </div>
+
+          {paperSimDashboard.positions.length > 0 && (
+            <div className="overflow-x-auto max-h-60 overflow-y-auto">
+              <table className="w-full text-left text-[11px] border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 text-slate-500 uppercase">
+                    <th className="py-1.5 px-2">Target</th>
+                    <th className="py-1.5 px-2">Pred Col / Dig</th>
+                    <th className="py-1.5 px-2">Model</th>
+                    <th className="py-1.5 px-2">Actual</th>
+                    <th className="py-1.5 px-2">Gross (C / D)</th>
+                    <th className="py-1.5 px-2">Net</th>
+                    <th className="py-1.5 px-2">Bankroll</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                  {paperSimDashboard.positions.slice(0, 25).map((p) => (
+                    <tr key={p.id}>
+                      <td className="py-1.5 px-2">#{p.target_round_id.slice(-6)}</td>
+                      <td className="py-1.5 px-2">
+                        <span className={p.predicted_color === "RED" ? "text-red-400 font-bold" : "text-emerald-400 font-bold"}>{p.predicted_color}</span>{" "}
+                        ({(p.predicted_color_prob * 100).toFixed(1)}%) • D{p.predicted_digit} ({(p.predicted_digit_prob * 100).toFixed(1)}%)
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-400 truncate max-w-[140px]">{p.model_version}</td>
+                      <td className="py-1.5 px-2">{p.actual_digit !== null && p.actual_digit !== undefined ? `D${p.actual_digit} (${p.actual_color})` : "PENDING"}</td>
+                      <td className="py-1.5 px-2">₹{p.colour_gross_return.toFixed(0)} / ₹{p.digit_gross_return.toFixed(0)}</td>
+                      <td className={`py-1.5 px-2 font-bold ${p.status === "PENDING" ? "text-slate-400" : p.net_pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        {p.status === "PENDING" ? "PENDING" : p.net_pnl >= 0 ? `+₹${p.net_pnl.toFixed(1)}` : `-₹${Math.abs(p.net_pnl).toFixed(1)}`}
+                      </td>
+                      <td className="py-1.5 px-2">₹{p.bankroll_before.toFixed(0)} → ₹{p.bankroll_after.toFixed(0)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

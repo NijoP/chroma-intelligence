@@ -182,6 +182,7 @@ export interface DigitProb {
   count_observed: number;
   ci_lower: number;
   ci_upper: number;
+  prob_delta_from_prev?: number;
 }
 
 export interface ColorIndicatorProb {
@@ -488,11 +489,132 @@ export interface PaperPositionSplit {
   settled_at: number | null;
 }
 
+export interface DigitModelComparison {
+  model_id: string;
+  model_name: string;
+  top_digit: number;
+  top_digit_prob: number;
+  oos_evaluated: number;
+  oos_top1_hits: number;
+  oos_top1_acc: number;
+  oos_top3_acc: number;
+  oos_brier: number;
+  oos_log_loss: number;
+  brier_skill_score: number;
+  dm_p_value: number;
+  is_selected: boolean;
+}
+
+export interface LosingStreakReport {
+  total_settled_snapshots: number;
+  colour_evaluated_count: number;
+  digit_evaluated_count: number;
+  current_colour_loss_streak: number;
+  longest_colour_loss_streak: number;
+  current_digit_miss_streak: number;
+  longest_digit_miss_streak: number;
+  current_combined_miss_streak: number;
+  longest_combined_miss_streak: number;
+  both_incorrect_count: number;
+  both_incorrect_pct: number;
+  colour_only_correct_count: number;
+  colour_only_correct_pct: number;
+  digit_only_correct_count: number;
+  digit_only_correct_pct: number;
+  both_correct_count: number;
+  both_correct_pct: number;
+  loss_period_rolling_acc: number;
+  pre_streak_acc: number;
+  post_streak_acc: number;
+  loss_period_brier: number;
+  loss_period_log_loss: number;
+  loss_period_calibration_error: number;
+  degradation_warning?: string | null;
+  failure_diagnosis_notes: string[];
+}
+
+export interface PaperSimSession {
+  id: string;
+  status: string;
+  starting_bankroll: number;
+  target_bankroll: number;
+  current_bankroll: number;
+  reserved_bankroll: number;
+  available_bankroll: number;
+  colour_stake: number;
+  digit_stake: number;
+  payout_config_version: string;
+  payout_basis: string;
+  created_at: number;
+  updated_at: number;
+  completed_at?: number | null;
+}
+
+export interface PaperSimPosition {
+  id: number;
+  session_id: string;
+  snapshot_id: string;
+  target_round_id: string;
+  prediction_ts: number;
+  predicted_color: string;
+  predicted_color_prob: number;
+  predicted_digit: number;
+  predicted_digit_prob: number;
+  prob_red: number;
+  prob_green: number;
+  digit_probs_json: string;
+  conditional_probs_json: string;
+  model_version: string;
+  data_snapshot_version: string;
+  payout_config_version: string;
+  payout_basis: string;
+  colour_stake: number;
+  digit_stake: number;
+  status: string;
+  actual_digit?: number | null;
+  actual_color?: string | null;
+  colour_outcome: string;
+  digit_outcome: string;
+  colour_gross_return: number;
+  digit_gross_return: number;
+  net_pnl: number;
+  bankroll_before: number;
+  bankroll_after: number;
+  created_at: number;
+  settled_at?: number | null;
+}
+
+export interface PaperSimStats {
+  total_settled: number;
+  pending_count: number;
+  colour_wins: number;
+  colour_losses: number;
+  digit_hits: number;
+  digit_misses: number;
+  combined_pnl: number;
+  cumulative_pnl: number;
+  total_staked: number;
+  total_gross_return: number;
+  max_drawdown: number;
+  current_loss_streak: number;
+  longest_loss_streak: number;
+  progress_pct: number;
+  drawdown_warning?: string | null;
+}
+
+export interface PaperSimDashboard {
+  session: PaperSimSession;
+  stats: PaperSimStats;
+  positions: PaperSimPosition[];
+}
+
 export interface PreviousPredictionDiff {
   previous_round_id: string;
   previous_predicted_color: string;
   previous_predicted_prob: number;
   previous_predicted_digit?: number | null;
+  previous_red_prob?: number;
+  previous_green_prob?: number;
   actual_digit: number;
   actual_color: string;
   previous_outcome: string;
@@ -500,7 +622,11 @@ export interface PreviousPredictionDiff {
   current_predicted_color: string;
   current_predicted_prob: number;
   current_predicted_digit: number;
+  current_red_prob?: number;
+  current_green_prob?: number;
   probability_delta: number;
+  red_prob_delta?: number;
+  green_prob_delta?: number;
 }
 
 export interface NextColourForecast {
@@ -533,6 +659,10 @@ export interface NextColourForecast {
   self_improvement?: SelfImprovementReport;
   previous_prediction_diff?: PreviousPredictionDiff | null;
   adaptive_research?: AdaptiveColourResearchSummary | null;
+  selected_digit_model_name?: string;
+  digit_model_comparison?: DigitModelComparison[];
+  losing_streak_report?: LosingStreakReport | null;
+  last_processed_round_id?: string;
   verified_observation_count?: number;
   max_observed_round_id?: string;
   data_snapshot_version?: string;

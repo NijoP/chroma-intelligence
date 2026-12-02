@@ -583,17 +583,50 @@ impl IntelligenceOrchestrator {
                     combined_outcome: None,
                 };
                 let _ = db.insert_prediction_snapshot(&snap);
+                // Automated Persistent Paper Betting Simulator (₹20 Colour + ₹10 Digit)
+                let _ = db.create_paper_sim_position_from_snapshot(&snap, &forecast);
             }
         }
 
-        // Attach transparent previous vs current prediction comparison (Section 7)
+        // Losing-Streak Intelligence over the complete chronological settled ledger
+        if let Ok(all_settled) = db.get_all_settled_prediction_snapshots_asc() {
+            let report = crate::stats::compute_losing_streak_report(
+                &all_settled,
+                &forecast.colour_performance,
+                forecast.adaptive_research.as_ref(),
+            );
+            forecast.losing_streak_report = Some(report);
+        }
+
+        // Attach transparent previous vs current prediction comparison (Parts 3 & 4)
         if let Ok(recent_snaps) = db.get_prediction_snapshots(15) {
             if let Some(prev_settled) = recent_snaps.iter().find(|s| s.status == "SETTLED" && s.actual_digit.is_some()) {
+                let prev_c_inds: Vec<crate::models::ColorIndicatorProb> =
+                    serde_json::from_str(&prev_settled.color_indicators_json).unwrap_or_default();
+                let prev_red = prev_c_inds.iter().find(|c| c.color == "RED").map(|c| c.probability).unwrap_or_else(|| {
+                    if prev_settled.leading_color == "RED" { prev_settled.leading_prob } else { 1.0 - prev_settled.leading_prob }
+                });
+                let prev_green = prev_c_inds.iter().find(|c| c.color == "GREEN").map(|c| c.probability).unwrap_or_else(|| {
+                    if prev_settled.leading_color == "GREEN" { prev_settled.leading_prob } else { 1.0 - prev_settled.leading_prob }
+                });
+                let cur_red = forecast.color_indicators.iter().find(|c| c.color == "RED").map(|c| c.probability).unwrap_or(0.50);
+                let cur_green = forecast.color_indicators.iter().find(|c| c.color == "GREEN").map(|c| c.probability).unwrap_or(0.50);
+
+                if let Ok(prev_d_probs) = serde_json::from_str::<Vec<crate::models::DigitProb>>(&prev_settled.digit_probabilities_json) {
+                    for dp in &mut forecast.digit_probabilities {
+                        if let Some(old_dp) = prev_d_probs.iter().find(|x| x.digit == dp.digit) {
+                            dp.prob_delta_from_prev = dp.probability - old_dp.probability;
+                        }
+                    }
+                }
+
                 forecast.previous_prediction_diff = Some(crate::models::PreviousPredictionDiff {
                     previous_round_id: prev_settled.target_round_id.clone(),
                     previous_predicted_color: prev_settled.leading_color.clone(),
                     previous_predicted_prob: prev_settled.leading_prob,
                     previous_predicted_digit: prev_settled.predicted_digit,
+                    previous_red_prob: prev_red,
+                    previous_green_prob: prev_green,
                     actual_digit: prev_settled.actual_digit.unwrap_or(0),
                     actual_color: prev_settled.actual_color.clone().unwrap_or_else(|| "UNKNOWN".to_string()),
                     previous_outcome: prev_settled.evaluated_outcome.clone().unwrap_or_else(|| "PENDING".to_string()),
@@ -601,7 +634,11 @@ impl IntelligenceOrchestrator {
                     current_predicted_color: forecast.leading_estimate.clone(),
                     current_predicted_prob: forecast.leading_estimate_prob,
                     current_predicted_digit: forecast.leading_digit,
+                    current_red_prob: cur_red,
+                    current_green_prob: cur_green,
                     probability_delta: forecast.leading_estimate_prob - prev_settled.leading_prob,
+                    red_prob_delta: cur_red - prev_red,
+                    green_prob_delta: cur_green - prev_green,
                 });
             }
         }

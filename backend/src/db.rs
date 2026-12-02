@@ -248,6 +248,67 @@ impl Database {
             )?;
         }
 
+        // Migration 8: Automated Persistent Paper Betting Simulator (Sessions & Immutable Positions)
+        if !applied_versions.contains(&8) {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS paper_sim_sessions (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    starting_bankroll REAL NOT NULL,
+                    target_bankroll REAL NOT NULL,
+                    current_bankroll REAL NOT NULL,
+                    reserved_bankroll REAL NOT NULL,
+                    colour_stake REAL NOT NULL,
+                    digit_stake REAL NOT NULL,
+                    payout_config_version TEXT NOT NULL,
+                    payout_basis TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    completed_at INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS paper_sim_positions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    snapshot_id TEXT NOT NULL UNIQUE,
+                    target_round_id TEXT NOT NULL,
+                    prediction_ts INTEGER NOT NULL,
+                    predicted_color TEXT NOT NULL,
+                    predicted_color_prob REAL NOT NULL,
+                    predicted_digit INTEGER NOT NULL,
+                    predicted_digit_prob REAL NOT NULL,
+                    prob_red REAL NOT NULL,
+                    prob_green REAL NOT NULL,
+                    digit_probs_json TEXT NOT NULL,
+                    conditional_probs_json TEXT NOT NULL,
+                    model_version TEXT NOT NULL,
+                    data_snapshot_version TEXT NOT NULL,
+                    payout_config_version TEXT NOT NULL,
+                    payout_basis TEXT NOT NULL,
+                    colour_stake REAL NOT NULL,
+                    digit_stake REAL NOT NULL,
+                    status TEXT NOT NULL,
+                    actual_digit INTEGER,
+                    actual_color TEXT,
+                    colour_outcome TEXT NOT NULL,
+                    digit_outcome TEXT NOT NULL,
+                    colour_gross_return REAL NOT NULL,
+                    digit_gross_return REAL NOT NULL,
+                    net_pnl REAL NOT NULL,
+                    bankroll_before REAL NOT NULL,
+                    bankroll_after REAL NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    settled_at INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_paper_sim_pos_session ON paper_sim_positions(session_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_paper_sim_pos_target ON paper_sim_positions(target_round_id, status);",
+            )?;
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (8, ?1, 'Automated Persistent Paper Betting Simulator Tables')",
+                params![now],
+            )?;
+        }
+
         Ok(())
     }
 
@@ -1205,6 +1266,642 @@ impl Database {
             |r| r.get(0),
         )?;
         Ok((total as usize, pending as usize, settled as usize))
+    }
+
+    pub fn get_all_settled_prediction_snapshots_asc(&self) -> Result<Vec<PredictionSnapshot>> {
+        let conn = self.conn.lock().unwrap();
+        let query = format!(
+            "SELECT {} FROM prediction_snapshots
+             WHERE status = 'SETTLED'
+               AND max_observed_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
+               AND target_round_id NOT IN (SELECT round_id FROM rounds WHERE data_partition != 'LIVE_WEB_OBSERVED')
+             ORDER BY created_at ASC, target_round_id ASC",
+            PREDICTION_SNAPSHOT_COLS
+        );
+        let mut stmt = conn.prepare(&query)?;
+        let rows = stmt.query_map([], map_prediction_snapshot)?;
+        rows.collect()
+    }
+
+    // ==========================================
+    // AUTOMATED PERSISTENT PAPER BETTING SIMULATOR
+    // ==========================================
+
+    pub fn get_or_init_paper_sim_session(&self) -> Result<crate::models::PaperSimSession> {
+        let mut conn = self.conn.lock().unwrap();
+        Self::get_or_init_paper_sim_session_locked(&mut conn)
+    }
+
+    fn get_or_init_paper_sim_session_locked(
+        conn: &mut Connection,
+    ) -> Result<crate::models::PaperSimSession> {
+        let existing: Option<crate::models::PaperSimSession> = conn
+            .query_row(
+                "SELECT id, status, starting_bankroll, target_bankroll, current_bankroll, reserved_bankroll,
+                        colour_stake, digit_stake, payout_config_version, payout_basis,
+                        created_at, updated_at, completed_at
+                 FROM paper_sim_sessions
+                 ORDER BY created_at DESC
+                 LIMIT 1",
+                [],
+                |r| {
+                    let cur: f64 = r.get(4)?;
+                    let resv: f64 = r.get(5)?;
+                    Ok(crate::models::PaperSimSession {
+                        id: r.get(0)?,
+                        status: r.get(1)?,
+                        starting_bankroll: r.get(2)?,
+                        target_bankroll: r.get(3)?,
+                        current_bankroll: cur,
+                        reserved_bankroll: resv,
+                        available_bankroll: (cur - resv).max(0.0),
+                        colour_stake: r.get(6)?,
+                        digit_stake: r.get(7)?,
+                        payout_config_version: r.get(8)?,
+                        payout_basis: r.get(9)?,
+                        created_at: r.get(10)?,
+                        updated_at: r.get(11)?,
+                        completed_at: r.get(12)?,
+                    })
+                },
+            )
+            .ok();
+
+        if let Some(s) = existing {
+            return Ok(s);
+        }
+
+        let rules = crate::game_rules::GameRuleConfig::default();
+        let now = chrono::Utc::now().timestamp_millis();
+        let sess = crate::models::PaperSimSession {
+            id: format!("PSIM_{}", now),
+            status: "ACTIVE".to_string(),
+            starting_bankroll: 300.0,
+            target_bankroll: 1000.0,
+            current_bankroll: 300.0,
+            reserved_bankroll: 0.0,
+            available_bankroll: 300.0,
+            colour_stake: 20.0,
+            digit_stake: 10.0,
+            payout_config_version: rules.payout_config_version,
+            payout_basis: rules.payout_basis,
+            created_at: now,
+            updated_at: now,
+            completed_at: None,
+        };
+        conn.execute(
+            "INSERT INTO paper_sim_sessions (
+                id, status, starting_bankroll, target_bankroll, current_bankroll, reserved_bankroll,
+                colour_stake, digit_stake, payout_config_version, payout_basis, created_at, updated_at, completed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                sess.id,
+                sess.status,
+                sess.starting_bankroll,
+                sess.target_bankroll,
+                sess.current_bankroll,
+                sess.reserved_bankroll,
+                sess.colour_stake,
+                sess.digit_stake,
+                sess.payout_config_version,
+                sess.payout_basis,
+                sess.created_at,
+                sess.updated_at,
+                sess.completed_at,
+            ],
+        )?;
+        Ok(sess)
+    }
+
+    pub fn create_paper_sim_position_from_snapshot(
+        &self,
+        snap: &PredictionSnapshot,
+        forecast: &crate::models::NextColourForecast,
+    ) -> Result<Option<crate::models::PaperSimPosition>> {
+        if snap.leading_color != "RED" && snap.leading_color != "GREEN" {
+            return Ok(None);
+        }
+        if snap.target_round_id == "AWAITING_LIVE_STREAM" || snap.target_round_id == "AWAITING_TARGET" {
+            return Ok(None);
+        }
+
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        // Inline get_or_init inside transaction
+        let sess_opt: Option<crate::models::PaperSimSession> = tx
+            .query_row(
+                "SELECT id, status, starting_bankroll, target_bankroll, current_bankroll, reserved_bankroll,
+                        colour_stake, digit_stake, payout_config_version, payout_basis,
+                        created_at, updated_at, completed_at
+                 FROM paper_sim_sessions
+                 ORDER BY created_at DESC
+                 LIMIT 1",
+                [],
+                |r| {
+                    let cur: f64 = r.get(4)?;
+                    let resv: f64 = r.get(5)?;
+                    Ok(crate::models::PaperSimSession {
+                        id: r.get(0)?,
+                        status: r.get(1)?,
+                        starting_bankroll: r.get(2)?,
+                        target_bankroll: r.get(3)?,
+                        current_bankroll: cur,
+                        reserved_bankroll: resv,
+                        available_bankroll: (cur - resv).max(0.0),
+                        colour_stake: r.get(6)?,
+                        digit_stake: r.get(7)?,
+                        payout_config_version: r.get(8)?,
+                        payout_basis: r.get(9)?,
+                        created_at: r.get(10)?,
+                        updated_at: r.get(11)?,
+                        completed_at: r.get(12)?,
+                    })
+                },
+            )
+            .ok();
+
+        let rules = crate::game_rules::GameRuleConfig::default();
+        let now = chrono::Utc::now().timestamp_millis();
+        let sess = match sess_opt {
+            Some(s) => s,
+            None => {
+                let s = crate::models::PaperSimSession {
+                    id: format!("PSIM_{}", now),
+                    status: "ACTIVE".to_string(),
+                    starting_bankroll: 300.0,
+                    target_bankroll: 1000.0,
+                    current_bankroll: 300.0,
+                    reserved_bankroll: 0.0,
+                    available_bankroll: 300.0,
+                    colour_stake: 20.0,
+                    digit_stake: 10.0,
+                    payout_config_version: rules.payout_config_version.clone(),
+                    payout_basis: rules.payout_basis.clone(),
+                    created_at: now,
+                    updated_at: now,
+                    completed_at: None,
+                };
+                tx.execute(
+                    "INSERT INTO paper_sim_sessions (
+                        id, status, starting_bankroll, target_bankroll, current_bankroll, reserved_bankroll,
+                        colour_stake, digit_stake, payout_config_version, payout_basis, created_at, updated_at, completed_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        s.id, s.status, s.starting_bankroll, s.target_bankroll, s.current_bankroll, s.reserved_bankroll,
+                        s.colour_stake, s.digit_stake, s.payout_config_version, s.payout_basis, s.created_at, s.updated_at, s.completed_at
+                    ],
+                )?;
+                s
+            }
+        };
+
+        if sess.status != "ACTIVE" {
+            tx.commit()?;
+            return Ok(None);
+        }
+        // Do not backfill snapshots created before this simulation session started
+        if snap.creation_ts < sess.created_at - 2_000 {
+            tx.commit()?;
+            return Ok(None);
+        }
+        if sess.current_bankroll >= sess.target_bankroll {
+            tx.execute(
+                "UPDATE paper_sim_sessions SET status = 'TARGET_REACHED', updated_at = ?1, completed_at = COALESCE(completed_at, ?1) WHERE id = ?2",
+                params![now, sess.id],
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        let round_cost = sess.colour_stake + sess.digit_stake;
+        if sess.available_bankroll < round_cost {
+            tx.execute(
+                "UPDATE paper_sim_sessions SET status = 'INSUFFICIENT_BANKROLL', updated_at = ?1 WHERE id = ?2",
+                params![now, sess.id],
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        }
+
+        // Prevent duplicate position per snapshot OR per target round in the same session
+        let dup_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM paper_sim_positions WHERE snapshot_id = ?1 OR (session_id = ?2 AND target_round_id = ?3))",
+            params![snap.id, sess.id, snap.target_round_id],
+            |r| r.get(0),
+        )?;
+        if dup_exists {
+            tx.commit()?;
+            return Ok(None);
+        }
+
+        let prob_red = forecast
+            .color_indicators
+            .iter()
+            .find(|c| c.color == "RED")
+            .map(|c| c.probability)
+            .unwrap_or(0.50);
+        let prob_green = forecast
+            .color_indicators
+            .iter()
+            .find(|c| c.color == "GREEN")
+            .map(|c| c.probability)
+            .unwrap_or(0.50);
+        let cond_json = serde_json::to_string(&forecast.compatible_digits).unwrap_or_else(|_| "[]".to_string());
+        let pred_digit = snap.predicted_digit.unwrap_or(forecast.leading_digit);
+        let pred_digit_prob = snap.predicted_digit_prob.unwrap_or(forecast.leading_digit_prob);
+
+        tx.execute(
+            "UPDATE paper_sim_sessions SET reserved_bankroll = reserved_bankroll + ?1, updated_at = ?2 WHERE id = ?3",
+            params![round_cost, now, sess.id],
+        )?;
+
+        tx.execute(
+            "INSERT INTO paper_sim_positions (
+                session_id, snapshot_id, target_round_id, prediction_ts,
+                predicted_color, predicted_color_prob, predicted_digit, predicted_digit_prob,
+                prob_red, prob_green, digit_probs_json, conditional_probs_json,
+                model_version, data_snapshot_version, payout_config_version, payout_basis,
+                colour_stake, digit_stake, status, actual_digit, actual_color,
+                colour_outcome, digit_outcome, colour_gross_return, digit_gross_return,
+                net_pnl, bankroll_before, bankroll_after, created_at, settled_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 'PENDING', NULL, NULL, 'PENDING', 'PENDING', 0.0, 0.0, 0.0, ?19, ?19, ?20, NULL)",
+            params![
+                sess.id,
+                snap.id,
+                snap.target_round_id,
+                snap.creation_ts,
+                snap.leading_color,
+                snap.leading_prob,
+                pred_digit,
+                pred_digit_prob,
+                prob_red,
+                prob_green,
+                snap.digit_probabilities_json,
+                cond_json,
+                snap.model_version,
+                forecast.data_snapshot_version,
+                sess.payout_config_version,
+                sess.payout_basis,
+                sess.colour_stake,
+                sess.digit_stake,
+                sess.current_bankroll,
+                now,
+            ],
+        )?;
+        let pos_id = tx.last_insert_rowid();
+        tx.commit()?;
+
+        Ok(Some(crate::models::PaperSimPosition {
+            id: pos_id,
+            session_id: sess.id,
+            snapshot_id: snap.id.clone(),
+            target_round_id: snap.target_round_id.clone(),
+            prediction_ts: snap.creation_ts,
+            predicted_color: snap.leading_color.clone(),
+            predicted_color_prob: snap.leading_prob,
+            predicted_digit: pred_digit,
+            predicted_digit_prob: pred_digit_prob,
+            prob_red,
+            prob_green,
+            digit_probs_json: snap.digit_probabilities_json.clone(),
+            conditional_probs_json: cond_json,
+            model_version: snap.model_version.clone(),
+            data_snapshot_version: forecast.data_snapshot_version.clone(),
+            payout_config_version: sess.payout_config_version,
+            payout_basis: sess.payout_basis,
+            colour_stake: sess.colour_stake,
+            digit_stake: sess.digit_stake,
+            status: "PENDING".to_string(),
+            actual_digit: None,
+            actual_color: None,
+            colour_outcome: "PENDING".to_string(),
+            digit_outcome: "PENDING".to_string(),
+            colour_gross_return: 0.0,
+            digit_gross_return: 0.0,
+            net_pnl: 0.0,
+            bankroll_before: sess.current_bankroll,
+            bankroll_after: sess.current_bankroll,
+            created_at: now,
+            settled_at: None,
+        }))
+    }
+
+    pub fn settle_paper_sim_position(
+        &self,
+        actual_round_id: &str,
+        digit: i32,
+        primary_color: &str,
+        is_dual_violet: bool,
+        snapshot_id_hint: Option<&str>,
+    ) -> Result<Option<crate::models::PaperSimPosition>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = chrono::Utc::now().timestamp_millis();
+
+        let pending_row: Option<(i64, String, String, String, f64, i32, f64, f64, f64, f64, f64, String, String, String, String, String, String, String, i64, i64)> = tx
+            .query_row(
+                "SELECT id, session_id, snapshot_id, predicted_color, predicted_color_prob,
+                        predicted_digit, predicted_digit_prob, prob_red, prob_green,
+                        colour_stake, digit_stake, digit_probs_json, conditional_probs_json,
+                        model_version, data_snapshot_version, payout_config_version, payout_basis,
+                        target_round_id, prediction_ts, created_at
+                 FROM paper_sim_positions
+                 WHERE status = 'PENDING' AND (target_round_id = ?1 OR (?2 IS NOT NULL AND snapshot_id = ?2))
+                 ORDER BY created_at DESC
+                 LIMIT 1",
+                params![actual_round_id, snapshot_id_hint],
+                |r| Ok((
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
+                    r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
+                    r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?,
+                    r.get(13)?, r.get(14)?, r.get(15)?, r.get(16)?,
+                    r.get(17)?, r.get(18)?, r.get(19)?,
+                )),
+            )
+            .ok();
+
+        let Some((pos_id, session_id, snapshot_id, pred_col, pred_col_prob, pred_dig, pred_dig_prob, prob_red, prob_green, c_stake, d_stake, d_json, c_json, mod_ver, d_snap_ver, pay_ver, pay_basis, _orig_target, pred_ts, created_at)) = pending_row else {
+            tx.commit()?;
+            return Ok(None);
+        };
+
+        let (cur_bankroll, cur_resv, target_bankroll): (f64, f64, f64) = tx.query_row(
+            "SELECT current_bankroll, reserved_bankroll, target_bankroll FROM paper_sim_sessions WHERE id = ?1",
+            params![session_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+
+        let rules = crate::game_rules::GameRuleConfig::default();
+        let c_mult = rules.payout_multiplier_for_color(&pred_col, is_dual_violet);
+        let d_mult = rules.digit_mapping.get(&pred_dig).map(|r| r.payout_multiplier).unwrap_or(9.6);
+
+        let c_won = pred_col == primary_color;
+        let d_won = pred_dig == digit;
+        let c_gross = if c_won { c_stake * c_mult } else { 0.0 };
+        let d_gross = if d_won { d_stake * d_mult } else { 0.0 };
+        let total_stake = c_stake + d_stake;
+        let net_pnl = (c_gross + d_gross) - total_stake;
+        let new_bankroll = cur_bankroll + net_pnl;
+        let new_resv = (cur_resv - total_stake).max(0.0);
+        let actual_color_str = if is_dual_violet {
+            format!("{}+VIOLET", primary_color)
+        } else {
+            primary_color.to_string()
+        };
+
+        let next_status = if new_bankroll >= target_bankroll {
+            "TARGET_REACHED"
+        } else if (new_bankroll - new_resv) < total_stake {
+            "INSUFFICIENT_BANKROLL"
+        } else {
+            "ACTIVE"
+        };
+        let completed_at = if next_status == "TARGET_REACHED" { Some(now) } else { None };
+
+        tx.execute(
+            "UPDATE paper_sim_sessions
+             SET current_bankroll = ?1, reserved_bankroll = ?2, status = ?3, updated_at = ?4,
+                 completed_at = COALESCE(completed_at, ?5)
+             WHERE id = ?6",
+            params![new_bankroll, new_resv, next_status, now, completed_at, session_id],
+        )?;
+
+        let c_out = if c_won { "WON" } else { "LOST" };
+        let d_out = if d_won { "WON" } else { "LOST" };
+
+        tx.execute(
+            "UPDATE paper_sim_positions
+             SET status = 'SETTLED',
+                 target_round_id = ?1,
+                 actual_digit = ?2,
+                 actual_color = ?3,
+                 colour_outcome = ?4,
+                 digit_outcome = ?5,
+                 colour_gross_return = ?6,
+                 digit_gross_return = ?7,
+                 net_pnl = ?8,
+                 bankroll_before = ?9,
+                 bankroll_after = ?10,
+                 settled_at = ?11
+             WHERE id = ?12 AND status = 'PENDING'",
+            params![
+                actual_round_id, digit, actual_color_str, c_out, d_out,
+                c_gross, d_gross, net_pnl, cur_bankroll, new_bankroll, now, pos_id
+            ],
+        )?;
+        tx.commit()?;
+
+        Ok(Some(crate::models::PaperSimPosition {
+            id: pos_id,
+            session_id,
+            snapshot_id,
+            target_round_id: actual_round_id.to_string(),
+            prediction_ts: pred_ts,
+            predicted_color: pred_col,
+            predicted_color_prob: pred_col_prob,
+            predicted_digit: pred_dig,
+            predicted_digit_prob: pred_dig_prob,
+            prob_red,
+            prob_green,
+            digit_probs_json: d_json,
+            conditional_probs_json: c_json,
+            model_version: mod_ver,
+            data_snapshot_version: d_snap_ver,
+            payout_config_version: pay_ver,
+            payout_basis: pay_basis,
+            colour_stake: c_stake,
+            digit_stake: d_stake,
+            status: "SETTLED".to_string(),
+            actual_digit: Some(digit),
+            actual_color: Some(actual_color_str),
+            colour_outcome: c_out.to_string(),
+            digit_outcome: d_out.to_string(),
+            colour_gross_return: c_gross,
+            digit_gross_return: d_gross,
+            net_pnl,
+            bankroll_before: cur_bankroll,
+            bankroll_after: new_bankroll,
+            created_at,
+            settled_at: Some(now),
+        }))
+    }
+
+    pub fn control_paper_sim_session(&self, action: &str) -> Result<crate::models::PaperSimSession> {
+        let mut conn = self.conn.lock().unwrap();
+        let sess = Self::get_or_init_paper_sim_session_locked(&mut conn)?;
+        let now = chrono::Utc::now().timestamp_millis();
+
+        match action.to_uppercase().as_str() {
+            "PAUSE" => {
+                if sess.status == "ACTIVE" {
+                    conn.execute(
+                        "UPDATE paper_sim_sessions SET status = 'PAUSED', updated_at = ?1 WHERE id = ?2",
+                        params![now, sess.id],
+                    )?;
+                }
+            }
+            "RESUME" => {
+                if sess.status == "PAUSED" {
+                    let next = if sess.current_bankroll >= sess.target_bankroll {
+                        "TARGET_REACHED"
+                    } else if sess.available_bankroll < (sess.colour_stake + sess.digit_stake) {
+                        "INSUFFICIENT_BANKROLL"
+                    } else {
+                        "ACTIVE"
+                    };
+                    conn.execute(
+                        "UPDATE paper_sim_sessions SET status = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![next, now, sess.id],
+                    )?;
+                }
+            }
+            "COMPLETE" => {
+                conn.execute(
+                    "UPDATE paper_sim_sessions SET status = 'COMPLETED', updated_at = ?1, completed_at = COALESCE(completed_at, ?1) WHERE id = ?2",
+                    params![now, sess.id],
+                )?;
+            }
+            "NEW_SESSION" => {
+                conn.execute(
+                    "UPDATE paper_sim_sessions SET status = 'COMPLETED', updated_at = ?1, completed_at = COALESCE(completed_at, ?1) WHERE id = ?2",
+                    params![now, sess.id],
+                )?;
+                let rules = crate::game_rules::GameRuleConfig::default();
+                let new_id = format!("PSIM_{}", now);
+                conn.execute(
+                    "INSERT INTO paper_sim_sessions (
+                        id, status, starting_bankroll, target_bankroll, current_bankroll, reserved_bankroll,
+                        colour_stake, digit_stake, payout_config_version, payout_basis, created_at, updated_at, completed_at
+                     ) VALUES (?1, 'ACTIVE', 300.0, 1000.0, 300.0, 0.0, 20.0, 10.0, ?2, ?3, ?4, ?4, NULL)",
+                    params![new_id, rules.payout_config_version, rules.payout_basis, now],
+                )?;
+            }
+            _ => {}
+        }
+        Self::get_or_init_paper_sim_session_locked(&mut conn)
+    }
+
+    pub fn get_paper_sim_dashboard(&self) -> Result<crate::models::PaperSimDashboard> {
+        let mut conn = self.conn.lock().unwrap();
+        let sess = Self::get_or_init_paper_sim_session_locked(&mut conn)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, snapshot_id, target_round_id, prediction_ts,
+                    predicted_color, predicted_color_prob, predicted_digit, predicted_digit_prob,
+                    prob_red, prob_green, digit_probs_json, conditional_probs_json,
+                    model_version, data_snapshot_version, payout_config_version, payout_basis,
+                    colour_stake, digit_stake, status, actual_digit, actual_color,
+                    colour_outcome, digit_outcome, colour_gross_return, digit_gross_return,
+                    net_pnl, bankroll_before, bankroll_after, created_at, settled_at
+             FROM paper_sim_positions
+             WHERE session_id = ?1
+             ORDER BY created_at DESC, id DESC
+             LIMIT 200",
+        )?;
+        let positions: Vec<crate::models::PaperSimPosition> = stmt
+            .query_map(params![sess.id], |r| {
+                Ok(crate::models::PaperSimPosition {
+                    id: r.get(0)?,
+                    session_id: r.get(1)?,
+                    snapshot_id: r.get(2)?,
+                    target_round_id: r.get(3)?,
+                    prediction_ts: r.get(4)?,
+                    predicted_color: r.get(5)?,
+                    predicted_color_prob: r.get(6)?,
+                    predicted_digit: r.get(7)?,
+                    predicted_digit_prob: r.get(8)?,
+                    prob_red: r.get(9)?,
+                    prob_green: r.get(10)?,
+                    digit_probs_json: r.get(11)?,
+                    conditional_probs_json: r.get(12)?,
+                    model_version: r.get(13)?,
+                    data_snapshot_version: r.get(14)?,
+                    payout_config_version: r.get(15)?,
+                    payout_basis: r.get(16)?,
+                    colour_stake: r.get(17)?,
+                    digit_stake: r.get(18)?,
+                    status: r.get(19)?,
+                    actual_digit: r.get(20)?,
+                    actual_color: r.get(21)?,
+                    colour_outcome: r.get(22)?,
+                    digit_outcome: r.get(23)?,
+                    colour_gross_return: r.get(24)?,
+                    digit_gross_return: r.get(25)?,
+                    net_pnl: r.get(26)?,
+                    bankroll_before: r.get(27)?,
+                    bankroll_after: r.get(28)?,
+                    created_at: r.get(29)?,
+                    settled_at: r.get(30)?,
+                })
+            })?
+            .filter_map(|x| x.ok())
+            .collect();
+
+        let mut total_settled = 0usize;
+        let mut pending_count = 0usize;
+        let mut colour_wins = 0usize;
+        let mut colour_losses = 0usize;
+        let mut digit_hits = 0usize;
+        let mut digit_misses = 0usize;
+        let mut total_staked = 0.0f64;
+        let mut total_gross = 0.0f64;
+        let mut peak = sess.starting_bankroll;
+        let mut max_dd = 0.0f64;
+        let mut cur_loss_streak = 0usize;
+        let mut max_loss_streak = 0usize;
+
+        for p in positions.iter().rev() {
+            if p.status == "PENDING" {
+                pending_count += 1;
+                continue;
+            }
+            total_settled += 1;
+            total_staked += p.colour_stake + p.digit_stake;
+            total_gross += p.colour_gross_return + p.digit_gross_return;
+            if p.colour_outcome == "WON" { colour_wins += 1; } else { colour_losses += 1; }
+            if p.digit_outcome == "WON" { digit_hits += 1; } else { digit_misses += 1; }
+            if p.net_pnl < 0.0 {
+                cur_loss_streak += 1;
+                max_loss_streak = max_loss_streak.max(cur_loss_streak);
+            } else {
+                cur_loss_streak = 0;
+            }
+            if p.bankroll_after > peak { peak = p.bankroll_after; }
+            max_dd = max_dd.max((peak - p.bankroll_after).max(0.0));
+        }
+
+        let cum_pnl = sess.current_bankroll - sess.starting_bankroll;
+        let denom = (sess.target_bankroll - sess.starting_bankroll).max(1.0);
+        let progress_pct = ((sess.current_bankroll - sess.starting_bankroll) / denom * 100.0).clamp(0.0, 100.0);
+        let drawdown_warning = if cur_loss_streak >= 4 || max_dd >= 90.0 {
+            Some(format!(
+                "DRAWDOWN ALERT: {} consecutive losing rounds (max streak {}, max drawdown ₹{:.0}). Fixed ₹20+₹10 stakes enforced; zero Martingale escalation.",
+                cur_loss_streak, max_loss_streak, max_dd
+            ))
+        } else {
+            None
+        };
+
+        Ok(crate::models::PaperSimDashboard {
+            stats: crate::models::PaperSimStats {
+                total_settled,
+                pending_count,
+                colour_wins,
+                colour_losses,
+                digit_hits,
+                digit_misses,
+                combined_pnl: cum_pnl,
+                cumulative_pnl: cum_pnl,
+                total_staked,
+                total_gross_return: total_gross,
+                max_drawdown: max_dd,
+                current_loss_streak: cur_loss_streak,
+                longest_loss_streak: max_loss_streak,
+                progress_pct,
+                drawdown_warning,
+            },
+            session: sess,
+            positions,
+        })
     }
 
     // Research Memory

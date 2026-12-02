@@ -7,6 +7,8 @@ pub struct GameRuleConfig {
     pub provider: String,
     pub game_name: String,
     pub version: String,
+    pub payout_config_version: String,
+    pub payout_basis: String, // "GROSS_RETURN_INCLUDING_STAKE"
     pub digit_mapping: HashMap<i32, DigitRule>,
     pub theoretical_digit_prob: f64,    // 0.10
     pub theoretical_red_prob: f64,      // 0.50
@@ -20,7 +22,7 @@ pub struct DigitRule {
     pub digit: i32,
     pub primary_color: String,  // "RED" or "GREEN"
     pub has_violet: bool,       // true for 0 and 5
-    pub payout_multiplier: f64, // 9.0 for exact digit
+    pub payout_multiplier: f64, // 9.6 gross return including stake (verified from 1xBet JILI UI)
 }
 
 impl Default for GameRuleConfig {
@@ -46,22 +48,24 @@ impl Default for GameRuleConfig {
                     digit: d,
                     primary_color: color.to_string(),
                     has_violet: violet,
-                    payout_multiplier: 9.0,
+                    payout_multiplier: 9.6,
                 },
             );
         }
 
         Self {
             profile_id: "DEFAULT_CP_V1".to_string(),
-            provider: "Standard iGaming Provider".to_string(),
-            game_name: "Color Prediction Standard".to_string(),
-            version: "1.0.0".to_string(),
+            provider: "1xBet JILI Color Prediction (#101345)".to_string(),
+            game_name: "Color Prediction".to_string(),
+            version: "2.0.0".to_string(),
+            payout_config_version: "JILI_CP_GROSS_V2".to_string(),
+            payout_basis: "GROSS_RETURN_INCLUDING_STAKE".to_string(),
             digit_mapping: mapping,
             theoretical_digit_prob: 0.10,
             theoretical_red_prob: 0.50,
             theoretical_green_prob: 0.50,
             theoretical_violet_prob: 0.20,
-            evidence_provenance: "REA reverse-engineered public rule specification".to_string(),
+            evidence_provenance: "Verified directly from live 1xBet JILI Color Prediction payout table (x2.0 / x1.6 / x4.8 / x9.6 gross return)".to_string(),
         }
     }
 }
@@ -81,7 +85,6 @@ impl GameRuleConfig {
             };
             (rule.primary_color.clone(), sec, display)
         } else {
-            // Fallback for unexpected digits
             let color = if digit % 2 == 0 { "RED" } else { "GREEN" };
             (color.to_string(), None, color.to_string())
         }
@@ -91,13 +94,13 @@ impl GameRuleConfig {
         match color {
             "RED" | "GREEN" => {
                 if is_dual_round {
-                    1.47 // 50% split reduction (e.g. 1.5x minus 2% house fee)
+                    1.6 // Verified JILI dual-Violet payout (x1.6 gross return)
                 } else {
-                    1.96 // standard 2.0x minus 2% fee
+                    2.0 // Verified JILI standard Red/Green payout (x2.0 gross return)
                 }
             }
-            "VIOLET" => 4.50,
-            _ => 9.00,
+            "VIOLET" => 4.8,
+            _ => 9.6,
         }
     }
 }

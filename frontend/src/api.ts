@@ -12,6 +12,8 @@ import {
   ObservationStatus,
   PaperBet,
   PaperPositionSplit,
+  PaperSimDashboard,
+  PaperSimSession,
   PredictionSnapshot,
   ResearchMemoryEntry,
   Round,
@@ -295,4 +297,23 @@ export async function createPositionSplit(payload: {
   }
   const data = await res.json();
   return data.position_split;
+}
+
+export async function fetchPaperSimulator(): Promise<PaperSimDashboard> {
+  const res = await fetch(`${BASE_URL}/paper-simulator`);
+  if (!res.ok) throw new Error(`Failed to fetch paper simulator: ${res.statusText}`);
+  return res.json();
+}
+
+export async function controlPaperSimulator(
+  action: "PAUSE" | "RESUME" | "COMPLETE" | "NEW_SESSION"
+): Promise<PaperSimSession> {
+  const res = await fetch(`${BASE_URL}/paper-simulator/control`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  });
+  if (!res.ok) throw new Error(`Failed to control paper simulator: ${res.statusText}`);
+  const data = await res.json();
+  return data.session;
 }

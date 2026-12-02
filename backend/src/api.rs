@@ -1135,3 +1135,24 @@ pub async fn get_latest_prediction_handler(
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
+
+// GET /api/paper-simulator
+pub async fn get_paper_simulator_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    match state.db.get_paper_sim_dashboard() {
+        Ok(dash) => (StatusCode::OK, Json(dash)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+// POST /api/paper-simulator/control
+pub async fn control_paper_simulator_handler(
+    State(state): State<AppState>,
+    Json(req): Json<crate::models::PaperSimControlRequest>,
+) -> impl IntoResponse {
+    match state.db.control_paper_sim_session(&req.action) {
+        Ok(session) => (StatusCode::OK, Json(json!({ "session": session }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}

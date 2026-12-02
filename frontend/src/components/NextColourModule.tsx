@@ -413,32 +413,43 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                 <span className="text-[10px] text-slate-500 uppercase block">
                   Previous Prediction (#{forecast.previous_prediction_diff.previous_round_id.slice(-4)})
                 </span>
-                <span className="font-bold text-slate-200">
+                <span className="font-bold text-slate-200 block">
                   {forecast.previous_prediction_diff.previous_predicted_color} {(forecast.previous_prediction_diff.previous_predicted_prob * 100).toFixed(2)}%
                   {forecast.previous_prediction_diff.previous_predicted_digit !== null && forecast.previous_prediction_diff.previous_predicted_digit !== undefined
                     ? ` • D${forecast.previous_prediction_diff.previous_predicted_digit}`
                     : ""}
                 </span>
+                <span className="text-[10px] text-slate-400 block">
+                  R {((forecast.previous_prediction_diff.previous_red_prob ?? 0.5) * 100).toFixed(2)}% / G {((forecast.previous_prediction_diff.previous_green_prob ?? 0.5) * 100).toFixed(2)}%
+                </span>
               </div>
               <div>
                 <span className="text-[10px] text-slate-500 uppercase block">Actual Result</span>
-                <span className={`font-bold ${forecast.previous_prediction_diff.previous_outcome === "CORRECT" ? "text-emerald-400" : "text-rose-400"}`}>
+                <span className={`font-bold block ${forecast.previous_prediction_diff.previous_outcome === "CORRECT" ? "text-emerald-400" : "text-rose-400"}`}>
                   D{forecast.previous_prediction_diff.actual_digit} — {forecast.previous_prediction_diff.actual_color} ({forecast.previous_prediction_diff.previous_outcome})
+                </span>
+                <span className="text-[10px] text-slate-500 block">
+                  Last Processed: #{(forecast.last_processed_round_id || forecast.max_observed_round_id || "-").slice(-6)}
                 </span>
               </div>
               <div>
                 <span className="text-[10px] text-slate-500 uppercase block">
                   Current Prediction (#{forecast.previous_prediction_diff.current_target_round_id.slice(-4)})
                 </span>
-                <span className="font-bold text-cyan-300">
+                <span className="font-bold text-cyan-300 block">
                   {forecast.previous_prediction_diff.current_predicted_color} {(forecast.previous_prediction_diff.current_predicted_prob * 100).toFixed(2)}% • D{forecast.previous_prediction_diff.current_predicted_digit}
+                </span>
+                <span className="text-[10px] text-slate-400 block">
+                  R {((forecast.previous_prediction_diff.current_red_prob ?? 0.5) * 100).toFixed(2)}% / G {((forecast.previous_prediction_diff.current_green_prob ?? 0.5) * 100).toFixed(2)}%
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-500 uppercase block">Probability Change &amp; Version</span>
-                <span className={`font-bold ${forecast.previous_prediction_diff.probability_delta >= 0 ? "text-emerald-400" : "text-amber-400"}`}>
-                  {forecast.previous_prediction_diff.probability_delta >= 0 ? "+" : ""}
-                  {(forecast.previous_prediction_diff.probability_delta * 100).toFixed(2)} pp • {forecast.data_snapshot_version || `SNAP_V${liveCount}`}
+                <span className="text-[10px] text-slate-500 uppercase block">Probability Shift (R / G)</span>
+                <span className={`font-bold block ${forecast.previous_prediction_diff.probability_delta >= 0 ? "text-emerald-400" : "text-amber-400"}`}>
+                  ΔR {((forecast.previous_prediction_diff.red_prob_delta ?? 0) * 100) >= 0 ? "+" : ""}{((forecast.previous_prediction_diff.red_prob_delta ?? 0) * 100).toFixed(2)}pp / ΔG {((forecast.previous_prediction_diff.green_prob_delta ?? 0) * 100) >= 0 ? "+" : ""}{((forecast.previous_prediction_diff.green_prob_delta ?? 0) * 100).toFixed(2)}pp
+                </span>
+                <span className="text-[10px] text-slate-500 block">
+                  Digit Engine: {forecast.selected_digit_model_name || "Adaptive"}
                 </span>
               </div>
             </div>

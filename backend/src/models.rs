@@ -387,6 +387,8 @@ pub struct DigitProb {
     pub count_observed: usize,
     pub ci_lower: f64,
     pub ci_upper: f64,
+    #[serde(default)]
+    pub prob_delta_from_prev: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -688,11 +690,145 @@ pub struct AdaptiveColourResearchSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DigitModelComparison {
+    pub model_id: String,
+    pub model_name: String,
+    pub top_digit: i32,
+    pub top_digit_prob: f64,
+    pub oos_evaluated: usize,
+    pub oos_top1_hits: usize,
+    pub oos_top1_acc: f64,
+    pub oos_top3_acc: f64,
+    pub oos_brier: f64,
+    pub oos_log_loss: f64,
+    pub brier_skill_score: f64,
+    pub dm_p_value: f64,
+    pub is_selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LosingStreakReport {
+    pub total_settled_snapshots: usize,
+    pub colour_evaluated_count: usize,
+    pub digit_evaluated_count: usize,
+    pub current_colour_loss_streak: usize,
+    pub longest_colour_loss_streak: usize,
+    pub current_digit_miss_streak: usize,
+    pub longest_digit_miss_streak: usize,
+    pub current_combined_miss_streak: usize,
+    pub longest_combined_miss_streak: usize,
+    pub both_incorrect_count: usize,
+    pub both_incorrect_pct: f64,
+    pub colour_only_correct_count: usize,
+    pub colour_only_correct_pct: f64,
+    pub digit_only_correct_count: usize,
+    pub digit_only_correct_pct: f64,
+    pub both_correct_count: usize,
+    pub both_correct_pct: f64,
+    pub loss_period_rolling_acc: f64,
+    pub pre_streak_acc: f64,
+    pub post_streak_acc: f64,
+    pub loss_period_brier: f64,
+    pub loss_period_log_loss: f64,
+    pub loss_period_calibration_error: f64,
+    pub degradation_warning: Option<String>,
+    pub failure_diagnosis_notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperSimSession {
+    pub id: String,
+    pub status: String, // "ACTIVE", "PAUSED", "TARGET_REACHED", "INSUFFICIENT_BANKROLL", "COMPLETED"
+    pub starting_bankroll: f64,
+    pub target_bankroll: f64,
+    pub current_bankroll: f64,
+    pub reserved_bankroll: f64,
+    pub available_bankroll: f64,
+    pub colour_stake: f64,
+    pub digit_stake: f64,
+    pub payout_config_version: String,
+    pub payout_basis: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub completed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperSimPosition {
+    pub id: i64,
+    pub session_id: String,
+    pub snapshot_id: String,
+    pub target_round_id: String,
+    pub prediction_ts: i64,
+    pub predicted_color: String,
+    pub predicted_color_prob: f64,
+    pub predicted_digit: i32,
+    pub predicted_digit_prob: f64,
+    pub prob_red: f64,
+    pub prob_green: f64,
+    pub digit_probs_json: String,
+    pub conditional_probs_json: String,
+    pub model_version: String,
+    pub data_snapshot_version: String,
+    pub payout_config_version: String,
+    pub payout_basis: String,
+    pub colour_stake: f64,
+    pub digit_stake: f64,
+    pub status: String, // "PENDING", "SETTLED"
+    pub actual_digit: Option<i32>,
+    pub actual_color: Option<String>,
+    pub colour_outcome: String, // "PENDING", "WON", "LOST"
+    pub digit_outcome: String,  // "PENDING", "WON", "LOST"
+    pub colour_gross_return: f64,
+    pub digit_gross_return: f64,
+    pub net_pnl: f64,
+    pub bankroll_before: f64,
+    pub bankroll_after: f64,
+    pub created_at: i64,
+    pub settled_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperSimStats {
+    pub total_settled: usize,
+    pub pending_count: usize,
+    pub colour_wins: usize,
+    pub colour_losses: usize,
+    pub digit_hits: usize,
+    pub digit_misses: usize,
+    pub combined_pnl: f64,
+    pub cumulative_pnl: f64,
+    pub total_staked: f64,
+    pub total_gross_return: f64,
+    pub max_drawdown: f64,
+    pub current_loss_streak: usize,
+    pub longest_loss_streak: usize,
+    pub progress_pct: f64,
+    pub drawdown_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperSimDashboard {
+    pub session: PaperSimSession,
+    pub stats: PaperSimStats,
+    pub positions: Vec<PaperSimPosition>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperSimControlRequest {
+    pub action: String, // "PAUSE", "RESUME", "COMPLETE", "NEW_SESSION"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviousPredictionDiff {
     pub previous_round_id: String,
     pub previous_predicted_color: String,
     pub previous_predicted_prob: f64,
     pub previous_predicted_digit: Option<i32>,
+    #[serde(default)]
+    pub previous_red_prob: f64,
+    #[serde(default)]
+    pub previous_green_prob: f64,
     pub actual_digit: i32,
     pub actual_color: String,
     pub previous_outcome: String,
@@ -700,7 +836,15 @@ pub struct PreviousPredictionDiff {
     pub current_predicted_color: String,
     pub current_predicted_prob: f64,
     pub current_predicted_digit: i32,
+    #[serde(default)]
+    pub current_red_prob: f64,
+    #[serde(default)]
+    pub current_green_prob: f64,
     pub probability_delta: f64,
+    #[serde(default)]
+    pub red_prob_delta: f64,
+    #[serde(default)]
+    pub green_prob_delta: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -734,6 +878,10 @@ pub struct NextColourForecast {
     pub self_improvement: Option<SelfImprovementReport>,
     pub previous_prediction_diff: Option<PreviousPredictionDiff>,
     pub adaptive_research: Option<AdaptiveColourResearchSummary>,
+    pub selected_digit_model_name: String,
+    pub digit_model_comparison: Vec<DigitModelComparison>,
+    pub losing_streak_report: Option<LosingStreakReport>,
+    pub last_processed_round_id: String,
     pub verified_observation_count: usize,
     pub max_observed_round_id: String,
     pub data_snapshot_version: String,

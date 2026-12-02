@@ -568,6 +568,13 @@ impl RoundStateService {
                             &primary,
                             secondary.as_deref() == Some("VIOLET"),
                         );
+                        let _ = db.settle_paper_sim_position(
+                            &event.round_id,
+                            digit,
+                            &primary,
+                            secondary.as_deref() == Some("VIOLET"),
+                            Some(&snap.id),
+                        );
 
                         let memory_type = if is_correct { "SUCCESS_ANALYSIS" } else { "FAILURE_DIAGNOSIS" };
                         let headline = format!("Round {} Evaluated: {} (Digit {}, {})", event.round_id, outcome_str, digit, display);

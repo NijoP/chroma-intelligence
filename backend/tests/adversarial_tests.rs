@@ -1186,3 +1186,294 @@ async fn adv_14_adaptive_oos_selection_and_ten_round_regime_shift() {
     assert!((odd_sum - green_p).abs() < 1e-4);
     assert!((even_sum + odd_sum - 1.0).abs() < 1e-6);
 }
+
+#[tokio::test]
+async fn adv_15_paper_simulator_lifecycle_and_digit_coherence() {
+    let (addr, _state) = spawn_test_server().await;
+
+    // 1. Verify initial ₹300 -> ₹1,000 paper simulator session and JILI_CP_GROSS_V2 config
+    let (status, sim0) = send_http(addr, "GET", "/api/paper-simulator", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(sim0["session"]["starting_bankroll"], 300.0);
+    assert_eq!(sim0["session"]["target_bankroll"], 1000.0);
+    assert_eq!(sim0["session"]["current_bankroll"], 300.0);
+    assert_eq!(sim0["session"]["status"], "ACTIVE");
+    assert_eq!(sim0["session"]["payout_config_version"], "JILI_CP_GROSS_V2");
+
+    // 2. Seed 35 live rounds via /api/observation/sync across all digits 0..9
+    for i in 0..35_i64 {
+        let d = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9][(i as usize) % 10];
+        let rid = format!("{}", 376139000000001_i64 + i);
+        let (st, _) = send_http(
+            addr,
+            "POST",
+            "/api/observation/sync",
+            Some(json!({
+                "event_name": "ROUND_SETTLED",
+                "round_id": rid,
+                "digit": d,
+                "raw_data": { "origin": "https://1x-bet-indian.com" },
+                "client_ts": 1700000000000_i64 + i * 15000
+            })),
+        )
+        .await;
+        assert_eq!(st, 200);
+    }
+
+    // Re-posting identical settled round must be idempotent (no duplicate position)
+    let (st_dup, _) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": "376139000000035",
+            "digit": 4,
+            "raw_data": { "origin": "https://1x-bet-indian.com" },
+            "client_ts": 1700000510000_i64
+        })),
+    )
+    .await;
+    assert_eq!(st_dup, 200);
+
+    // Start a clean ₹300 -> ₹1,000 session after warmup seeding, then settle 036 to open pending 037
+    let (st_reset, _) = send_http(
+        addr,
+        "POST",
+        "/api/paper-simulator/control",
+        Some(json!({ "action": "NEW_SESSION" })),
+    )
+    .await;
+    assert_eq!(st_reset, 200);
+
+    let (st_ann, _) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": "376139000000036",
+            "digit": 4,
+            "raw_data": { "origin": "https://1x-bet-indian.com" },
+            "client_ts": 1700000525000_i64
+        })),
+    )
+    .await;
+    assert_eq!(st_ann, 200);
+
+    // 3. Verify forecast probability coherence & new fields
+    let (_, fc1) = send_http(addr, "GET", "/api/forecast/next", None).await;
+    let red_p = fc1["color_indicators"][0]["probability"].as_f64().unwrap();
+    let green_p = fc1["color_indicators"][1]["probability"].as_f64().unwrap();
+    assert!((red_p + green_p - 1.0).abs() < 1e-6);
+
+    let digits = fc1["digit_probabilities"].as_array().unwrap();
+    assert_eq!(digits.len(), 10);
+    let digit_sum: f64 = digits.iter().map(|d| d["probability"].as_f64().unwrap()).sum();
+    assert!((digit_sum - 1.0).abs() < 1e-5);
+
+    let cond_digits = fc1["compatible_digits"].as_array().unwrap();
+    assert_eq!(cond_digits.len(), 5);
+    let cond_sum: f64 = cond_digits
+        .iter()
+        .map(|d| d["conditional_prob_given_color"].as_f64().unwrap())
+        .sum();
+    assert!((cond_sum - 1.0).abs() < 1e-4);
+
+    assert!(fc1["selected_digit_model_name"].as_str().is_some());
+    assert_eq!(fc1["digit_model_comparison"].as_array().unwrap().len(), 5);
+    assert!(fc1["losing_streak_report"].is_object());
+
+    // 4. Verify latest pending position is reserved at ₹20 + ₹10 = ₹30
+    let (_, sim1) = send_http(addr, "GET", "/api/paper-simulator", None).await;
+    let pending1 = sim1["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["status"] == "PENDING")
+        .unwrap()
+        .clone();
+    assert_eq!(pending1["colour_stake"], 20.0);
+    assert_eq!(pending1["digit_stake"], 10.0);
+    assert_eq!(sim1["session"]["reserved_bankroll"], 30.0);
+
+    // 5. Settle that target round with a Violet-overlap digit matching predicted colour (0 for RED, 5 for GREEN) -> 1.6x = ₹32.0
+    let target_round_1 = pending1["target_round_id"].as_str().unwrap().to_string();
+    let pred_colour_1 = pending1["predicted_color"].as_str().unwrap().to_string();
+    let violet_digit = if pred_colour_1 == "RED" { 0 } else { 5 };
+    let (st2, _) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": target_round_1,
+            "digit": violet_digit,
+            "raw_data": { "origin": "https://1x-bet-indian.com" },
+            "client_ts": 1700000600000_i64
+        })),
+    )
+    .await;
+    assert_eq!(st2, 200);
+
+    let (_, sim2) = send_http(addr, "GET", "/api/paper-simulator", None).await;
+    let settled_pos = sim2["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["target_round_id"] == target_round_1)
+        .unwrap();
+    assert_eq!(settled_pos["status"], "SETTLED");
+    assert_eq!(settled_pos["colour_outcome"], "WON");
+    assert_eq!(settled_pos["colour_gross_return"], 32.0);
+
+    // 6. Test PAUSE -> RESUME control
+    let (st_pause, sim_paused) = send_http(
+        addr,
+        "POST",
+        "/api/paper-simulator/control",
+        Some(json!({ "action": "PAUSE" })),
+    )
+    .await;
+    assert_eq!(st_pause, 200);
+    assert_eq!(sim_paused["session"]["status"], "PAUSED");
+
+    let (st_res, sim_resumed) = send_http(
+        addr,
+        "POST",
+        "/api/paper-simulator/control",
+        Some(json!({ "action": "RESUME" })),
+    )
+    .await;
+    assert_eq!(st_res, 200);
+    assert_eq!(sim_resumed["session"]["status"], "ACTIVE");
+
+    // 7. Start a fresh ₹300 session and drive it to TARGET_REACHED (>= ₹1,000) via exact-digit hits (₹136 gross / +₹106 net each)
+    let (st_new, sim_fresh) = send_http(
+        addr,
+        "POST",
+        "/api/paper-simulator/control",
+        Some(json!({ "action": "NEW_SESSION" })),
+    )
+    .await;
+    assert_eq!(st_new, 200);
+    assert_eq!(sim_fresh["session"]["status"], "ACTIVE");
+    assert_eq!(sim_fresh["session"]["current_bankroll"], 300.0);
+
+    let mut ts = 1700000700000_i64;
+    let mut next_rid_num = 376139000000100_i64;
+    for _ in 0..20 {
+        let (_, s_now) = send_http(addr, "GET", "/api/paper-simulator", None).await;
+        if s_now["session"]["status"] == "TARGET_REACHED" {
+            break;
+        }
+        if let Some(p) = s_now["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["status"] == "PENDING")
+        {
+            let rid = p["target_round_id"].as_str().unwrap();
+            let d = p["predicted_digit"].as_i64().unwrap();
+            ts += 15000;
+            let (code, _) = send_http(
+                addr,
+                "POST",
+                "/api/observation/sync",
+                Some(json!({
+                    "event_name": "ROUND_SETTLED",
+                    "round_id": rid,
+                    "digit": d,
+                    "raw_data": { "origin": "https://1x-bet-indian.com" },
+                    "client_ts": ts
+                })),
+            )
+            .await;
+            assert_eq!(code, 200);
+        } else {
+            // Announce next target round so a new pending position is created
+            ts += 5000;
+            next_rid_num += 1;
+            let rid = format!("{}", next_rid_num);
+            let _ = send_http(
+                addr,
+                "POST",
+                "/api/observation/sync",
+                Some(json!({
+                    "event_name": "ROUND_ANNOUNCED",
+                    "round_id": rid,
+                    "observed_countdown": 15,
+                    "raw_data": { "origin": "https://1x-bet-indian.com" },
+                    "client_ts": ts
+                })),
+            )
+            .await;
+        }
+    }
+    let (_, sim_target) = send_http(addr, "GET", "/api/paper-simulator", None).await;
+    assert_eq!(sim_target["session"]["status"], "TARGET_REACHED");
+    assert!(sim_target["session"]["current_bankroll"].as_f64().unwrap() >= 1000.0);
+
+    // 8. Start a fresh ₹300 session and drive it to INSUFFICIENT_BANKROLL (< ₹30) via 10 consecutive misses
+    let (st_new2, _) = send_http(
+        addr,
+        "POST",
+        "/api/paper-simulator/control",
+        Some(json!({ "action": "NEW_SESSION" })),
+    )
+    .await;
+    assert_eq!(st_new2, 200);
+
+    for _ in 0..24 {
+        let (_, s_now) = send_http(addr, "GET", "/api/paper-simulator", None).await;
+        if s_now["session"]["status"] == "INSUFFICIENT_BANKROLL" {
+            break;
+        }
+        if let Some(p) = s_now["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["status"] == "PENDING")
+        {
+            let rid = p["target_round_id"].as_str().unwrap();
+            let pred_c = p["predicted_color"].as_str().unwrap();
+            // Pick an opposite-colour digit so both colour & digit miss
+            let miss_digit = if pred_c == "RED" { 1 } else { 2 };
+            ts += 15000;
+            let (code, _) = send_http(
+                addr,
+                "POST",
+                "/api/observation/sync",
+                Some(json!({
+                    "event_name": "ROUND_SETTLED",
+                    "round_id": rid,
+                    "digit": miss_digit,
+                    "raw_data": { "origin": "https://1x-bet-indian.com" },
+                    "client_ts": ts
+                })),
+            )
+            .await;
+            assert_eq!(code, 200);
+        } else {
+            ts += 5000;
+            next_rid_num += 1;
+            let rid = format!("{}", next_rid_num);
+            let _ = send_http(
+                addr,
+                "POST",
+                "/api/observation/sync",
+                Some(json!({
+                    "event_name": "ROUND_ANNOUNCED",
+                    "round_id": rid,
+                    "observed_countdown": 15,
+                    "raw_data": { "origin": "https://1x-bet-indian.com" },
+                    "client_ts": ts
+                })),
+            )
+            .await;
+        }
+    }
+    let (_, sim_low) = send_http(addr, "GET", "/api/paper-simulator", None).await;
+    assert_eq!(sim_low["session"]["status"], "INSUFFICIENT_BANKROLL");
+    assert!(sim_low["session"]["available_bankroll"].as_f64().unwrap() < 30.0);
+}
