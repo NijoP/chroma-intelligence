@@ -317,28 +317,3 @@ export async function controlPaperSimulator(
   const data = await res.json();
   return data.session;
 }
-
-export async function fetchOpenRouterDashboard(): Promise<import("./types").OpenRouterDashboard> {
-  const res = await fetch(`${BASE_URL}/openrouter/dashboard`);
-  if (!res.ok) throw new Error(`Failed to fetch OpenRouter dashboard: ${res.statusText}`);
-  return res.json();
-}
-
-export async function controlOpenRouter(
-  action: "START_LEARNING" | "COMPLETE_LEARNING" | "RESET_LEARNING" | "TRIGGER_RESEARCH" | "CHECK_HEALTH",
-  targetDurationSecs?: number
-): Promise<import("./types").OpenRouterDashboard> {
-  const res = await fetch(`${BASE_URL}/openrouter/control`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      action,
-      target_duration_secs: targetDurationSecs,
-    }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || `Failed OpenRouter control action: ${res.statusText}`);
-  }
-  return res.json();
-}

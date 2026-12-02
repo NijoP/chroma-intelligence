@@ -833,7 +833,6 @@ export type ModuleTab =
   | "rea"
   | "integrity"
   | "memory"
-  | "openrouter"
   | "diagnostics"
   | "config";
 

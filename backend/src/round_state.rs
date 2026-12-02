@@ -404,14 +404,6 @@ impl RoundStateService {
                         forecast.state_sequence_number = state.sequence_number;
 
                         if let Ok(Some(snap)) = db.get_pending_prediction_for_round(&state.current_round_id) {
-                            if tokio::runtime::Handle::try_current().is_ok() {
-                                crate::openrouter_service::spawn_background_validation(
-                                    db.clone(),
-                                    snap.clone(),
-                                    forecast.clone(),
-                                    state.clone(),
-                                );
-                            }
                             let _ = broadcast_tx.send(WsMessage {
                                 event_type: "PREDICTION_FROZEN".to_string(),
                                 payload: serde_json::json!({
@@ -697,14 +689,6 @@ impl RoundStateService {
                             );
                             forecast.state_sequence_number = state.sequence_number;
                             if let Ok(Some(snap)) = db.get_pending_prediction_for_round(&state.current_round_id) {
-                                if tokio::runtime::Handle::try_current().is_ok() {
-                                    crate::openrouter_service::spawn_background_validation(
-                                        db.clone(),
-                                        snap.clone(),
-                                        forecast.clone(),
-                                        state.clone(),
-                                    );
-                                }
                                 let _ = broadcast_tx.send(WsMessage {
                                     event_type: "PREDICTION_FROZEN".to_string(),
                                     payload: serde_json::json!({
