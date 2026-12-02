@@ -14,6 +14,7 @@ import {
   Zap,
 } from "lucide-react";
 import { Round, StatsSummary } from "../types";
+import { useChromaData, useChromaLiveClock } from "../context/ChromaSyncContext";
 
 interface OverviewProps {
   stats: StatsSummary | null;
@@ -22,6 +23,9 @@ interface OverviewProps {
 }
 
 export const OverviewModule: React.FC<OverviewProps> = ({ stats, recentRounds, setActiveTab }) => {
+  const { verifiedObservationCount, forecast } = useChromaData();
+  const { liveFeedStatus, observationAgeSecs } = useChromaLiveClock();
+  const displayCount = verifiedObservationCount || stats?.total_rounds || 0;
   const redFreq = stats?.color_frequencies.find((c) => c.label === "RED");
   const greenFreq = stats?.color_frequencies.find((c) => c.label === "GREEN");
   const violetFreq = stats?.color_frequencies.find((c) => c.label.includes("VIOLET"));
@@ -56,12 +60,16 @@ export const OverviewModule: React.FC<OverviewProps> = ({ stats, recentRounds, s
             <Database className="w-4 h-4 text-slate-500" />
           </div>
           <div className="text-2xl font-bold font-mono text-slate-100">
-            {stats?.total_rounds || 0}
+            {displayCount}
           </div>
           <div className="mt-2 flex items-center text-xs space-x-1 font-mono">
-            {(stats?.total_rounds || 0) > 0 ? (
+            {liveFeedStatus === "CONNECTED_FRESH" || liveFeedStatus === "CONNECTED_IDLE" ? (
               <span className="text-emerald-400 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Verified Live Web Only
+                <CheckCircle2 className="w-3.5 h-3.5" /> Live Stream Active ({observationAgeSecs ?? 0}s ago)
+              </span>
+            ) : displayCount > 0 ? (
+              <span className="text-amber-400 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5" /> {liveFeedStatus} ({displayCount} Verified Stored)
               </span>
             ) : (
               <span className="text-slate-400">Awaiting Live Bridge Stream</span>
@@ -115,11 +123,13 @@ export const OverviewModule: React.FC<OverviewProps> = ({ stats, recentRounds, s
             <Cpu className="w-4 h-4 text-slate-500" />
           </div>
           <div className="text-sm font-bold font-mono text-slate-300">
-            NO VALIDATED PREDICTIVE SIGNAL
+            {forecast?.research_intelligence_state || "NO VALIDATED PREDICTIVE SIGNAL"}
           </div>
           <div className="mt-2 flex items-center space-x-1 text-[11px] text-slate-500 font-mono">
             <Info className="w-3.5 h-3.5" />
-            <span>Brier Skill Score: 0.000 vs Baseline</span>
+            <span>
+              Brier Skill Score: {forecast ? `${(forecast.brier_skill_score * 100).toFixed(2)}%` : "0.00%"} vs Baseline
+            </span>
           </div>
         </div>
       </div>

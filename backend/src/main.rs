@@ -40,7 +40,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         result_ts: r.result_ts.unwrap_or(r.observation_ts),
     });
 
-    let round_state_service = RoundStateService::new(initial_round_id, initial_last_result);
+    let initial_verified_count = db.get_total_rounds_count().unwrap_or(0);
+    let round_state_service = RoundStateService::new_with_telemetry(
+        initial_round_id,
+        initial_last_result,
+        initial_verified_count,
+    );
 
     let app_state = AppState {
         db: db.clone(),

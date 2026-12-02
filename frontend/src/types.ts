@@ -425,6 +425,21 @@ export interface PaperPositionSplit {
   settled_at: number | null;
 }
 
+export interface PreviousPredictionDiff {
+  previous_round_id: string;
+  previous_predicted_color: string;
+  previous_predicted_prob: number;
+  previous_predicted_digit?: number | null;
+  actual_digit: number;
+  actual_color: string;
+  previous_outcome: string;
+  current_target_round_id: string;
+  current_predicted_color: string;
+  current_predicted_prob: number;
+  current_predicted_digit: number;
+  probability_delta: number;
+}
+
 export interface NextColourForecast {
   target_round_id: string;
   forecast_ts: number;
@@ -453,6 +468,11 @@ export interface NextColourForecast {
   digit_leaders?: DigitRoleLeaders;
   round_decision?: RoundDecisionStatus;
   self_improvement?: SelfImprovementReport;
+  previous_prediction_diff?: PreviousPredictionDiff | null;
+  verified_observation_count?: number;
+  max_observed_round_id?: string;
+  data_snapshot_version?: string;
+  state_sequence_number?: number;
   research_intelligence_state: string;
   status_badge_color: string;
   status_explanation: string;
@@ -706,11 +726,20 @@ export interface GameRoundState {
   next_target_round_id: string;
   game_phase: string;
   visible_countdown_seconds: number | null;
+  countdown_total_secs?: number | null;
   countdown_semantics: string;
   forecast_decision_window_secs: number | null;
   observation_timestamp: number;
+  server_ts?: number;
   deadline_monotonic_ms: number | null;
   last_verified_result: RoundResultSummary | null;
+  latest_settled_round_id?: string | null;
+  latest_settled_digit?: number | null;
+  latest_settled_color?: string | null;
+  verified_observation_count?: number;
+  data_snapshot_version?: string;
+  last_processed_event_id?: string | null;
+  live_feed_status?: string;
   source_connection_status: string;
   source_provenance: string; // "LIVE_OBSERVED", "MANUAL_VERIFIED", "SIMULATED_TEST"
   data_freshness: string;

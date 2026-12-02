@@ -1,13 +1,4 @@
-import React, { useEffect, useState, useRef } from "react";
-import {
-  fetchAuditLog,
-  fetchEvidence,
-  fetchModels,
-  fetchPaperBets,
-  fetchRoundState,
-  fetchRounds,
-  fetchStats,
-} from "./api";
+import React, { useEffect, useState } from "react";
 import { ConfigLogsModule } from "./components/ConfigLogsModule";
 import { DataIntegrityModule } from "./components/DataIntegrityModule";
 import { FairnessModule } from "./components/FairnessModule";
@@ -21,127 +12,119 @@ import { OverviewModule } from "./components/OverviewModule";
 import { ReaExplorerModule } from "./components/ReaExplorerModule";
 import { StatisticalModule } from "./components/StatisticalModule";
 import { SystemDiagnosticsModule } from "./components/SystemDiagnosticsModule";
-import {
-  AuditEntry,
-  EvidenceCapture,
-  GameRoundState,
-  ModelEvaluation,
-  ModuleTab,
-  PaperBet,
-  Round,
-  StatsSummary,
-} from "./types";
+import { ChromaSyncProvider, useChromaData, useChromaLiveClock } from "./context/ChromaSyncContext";
+import { ModuleTab } from "./types";
 
-export const App: React.FC = () => {
+const AuthoritativeSyncBar: React.FC = () => {
+  const { verifiedObservationCount, lastDataSyncTs, stateVersion, dataSnapshotVersion } = useChromaData();
+  const {
+    synchronizedCountdown,
+    currentPhase,
+    currentRoundId,
+    latestSettledRoundId,
+    latestSettledDigit,
+    latestSettledColor,
+    liveFeedStatus,
+    observationAgeSecs,
+  } = useChromaLiveClock();
+
+  const statusColor =
+    liveFeedStatus === "CONNECTED_FRESH"
+      ? "text-emerald-400"
+      : liveFeedStatus === "CONNECTED_IDLE"
+      ? "text-emerald-300"
+      : liveFeedStatus === "STALE" || liveFeedStatus === "RECONNECTING"
+      ? "text-amber-400"
+      : liveFeedStatus === "HISTORICAL_ONLY"
+      ? "text-amber-300"
+      : "text-rose-400";
+
+  return (
+    <div className="bg-slate-900/70 border-b border-slate-800/80 text-[11px] font-mono text-slate-400">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>
+            FEED: <strong className={statusColor}>{liveFeedStatus}</strong>
+            {observationAgeSecs !== null && (
+              <span className="text-slate-500"> ({observationAgeSecs}s ago)</span>
+            )}
+          </span>
+          <span className="text-slate-700">|</span>
+          <span>
+            OBS COUNT: <strong className="text-slate-100">{verifiedObservationCount}</strong>
+          </span>
+          <span className="text-slate-700">|</span>
+          <span>
+            SETTLED:{" "}
+            <strong className="text-slate-200">
+              {latestSettledRoundId ? `#${latestSettledRoundId.slice(-6)}` : "--"}
+            </strong>
+            {latestSettledDigit !== null && (
+              <span
+                className={`ml-1 font-bold ${
+                  latestSettledColor?.includes("RED") ? "text-red-400" : "text-emerald-400"
+                }`}
+              >
+                D{latestSettledDigit} ({latestSettledColor})
+              </span>
+            )}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>
+            TARGET:{" "}
+            <strong className="text-emerald-400">
+              {currentRoundId && currentRoundId !== "AWAITING_LIVE_STREAM"
+                ? `#${currentRoundId.slice(-6)}`
+                : "AWAITING"}
+            </strong>
+          </span>
+          <span className="text-slate-700">|</span>
+          <span>
+            TIMER:{" "}
+            <strong
+              className={
+                synchronizedCountdown === null
+                  ? "text-slate-400"
+                  : synchronizedCountdown <= 4
+                  ? "text-amber-400"
+                  : "text-emerald-400"
+              }
+            >
+              {synchronizedCountdown !== null ? `${synchronizedCountdown}s` : "UNKNOWN"}
+            </strong>{" "}
+            <span className="text-slate-500">({currentPhase})</span>
+          </span>
+          <span className="hidden lg:inline text-slate-700">|</span>
+          <span className="hidden lg:inline text-slate-500" title={dataSnapshotVersion}>
+            VER: v{stateVersion} • {lastDataSyncTs > 0 ? new Date(lastDataSyncTs).toLocaleTimeString() : "--"}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const AppShell: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ModuleTab>("overview");
-  const [rounds, setRounds] = useState<Round[]>([]);
-  const [stats, setStats] = useState<StatsSummary | null>(null);
-  const [models, setModels] = useState<ModelEvaluation[]>([]);
-  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
-  const [evidenceList, setEvidenceList] = useState<EvidenceCapture[]>([]);
-  const [paperBets, setPaperBets] = useState<PaperBet[]>([]);
-  const [roundState, setRoundState] = useState<GameRoundState | null>(null);
-
-  // WebSocket Live Monitor State
-  const [wsConnected, setWsConnected] = useState(false);
-  const [countdown, setCountdown] = useState<number | null>(null);
-  const [phase, setPhase] = useState<string>("AWAITING_LIVE_FEED");
-  const [currentRoundId, setCurrentRoundId] = useState<string>("");
-  const wsRef = useRef<WebSocket | null>(null);
-
-  const loadData = async () => {
-    try {
-      const [roundsData, statsData, modelsData, auditData, evData, betsData, rStateData] =
-        await Promise.all([
-          fetchRounds(200, 0, false),
-          fetchStats(),
-          fetchModels(),
-          fetchAuditLog(),
-          fetchEvidence(),
-          fetchPaperBets(),
-          fetchRoundState().catch(() => null),
-        ]);
-
-      setRounds(roundsData);
-      setStats(statsData);
-      setModels(modelsData);
-      setAuditEntries(auditData);
-      setEvidenceList(evData);
-      setPaperBets(betsData);
-      if (rStateData) {
-        setRoundState(rStateData);
-        setCountdown(rStateData.visible_countdown_seconds ?? null);
-        setPhase(rStateData.game_phase);
-        setCurrentRoundId(rStateData.current_round_id);
-      }
-    } catch (err) {
-      console.error("Error loading application state:", err);
-    }
-  };
-
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  // WebSocket connection handler
-  useEffect(() => {
-    let ws: WebSocket;
-    let reconnectTimeout: any;
-
-    const connectWs = () => {
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
-
-      ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        setWsConnected(true);
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.event_type === "ROUND_STATE_UPDATE") {
-            setRoundState(msg.payload);
-            setCountdown(msg.payload.visible_countdown_seconds ?? null);
-            setPhase(msg.payload.game_phase);
-            if (msg.payload.current_round_id) {
-              setCurrentRoundId(msg.payload.current_round_id);
-            }
-          } else if (msg.event_type === "TICK_COUNTDOWN") {
-            setCountdown(msg.payload.seconds_remaining);
-            setPhase(msg.payload.phase);
-            if (msg.payload.round_id) {
-              setCurrentRoundId(msg.payload.round_id);
-            }
-          } else if (msg.event_type === "ROUND_REVEAL") {
-            setPhase("ROUND_SETTLED");
-            setCountdown(null);
-            loadData();
-          }
-        } catch (e) {
-          console.error("WS parse error:", e);
-        }
-      };
-
-      ws.onclose = () => {
-        setWsConnected(false);
-        reconnectTimeout = setTimeout(connectWs, 2000);
-      };
-
-      ws.onerror = () => {
-        setWsConnected(false);
-      };
-    };
-
-    connectWs();
-
-    return () => {
-      if (ws) ws.close();
-      if (reconnectTimeout) clearTimeout(reconnectTimeout);
-    };
-  }, []);
+  const {
+    rounds,
+    verifiedObservationCount,
+    stats,
+    models,
+    auditEntries,
+    evidenceList,
+    paperBets,
+    refreshAll,
+  } = useChromaData();
+  const {
+    roundState,
+    wsConnected,
+    synchronizedCountdown,
+    currentPhase,
+    currentRoundId,
+  } = useChromaLiveClock();
 
   // Keyboard navigation shortcuts
   useEffect(() => {
@@ -180,9 +163,11 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         wsConnected={wsConnected}
-        totalRounds={rounds.length}
+        totalRounds={verifiedObservationCount}
         roundState={roundState}
       />
+
+      <AuthoritativeSyncBar />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {activeTab === "overview" && (
@@ -195,21 +180,21 @@ export const App: React.FC = () => {
 
         {activeTab === "live" && (
           <LiveMonitorModule
-            countdown={roundState?.visible_countdown_seconds ?? countdown}
-            phase={roundState?.game_phase ?? phase}
-            currentRoundId={roundState?.current_round_id ?? currentRoundId}
+            countdown={synchronizedCountdown}
+            phase={currentPhase}
+            currentRoundId={currentRoundId}
             latestRound={rounds[0] || null}
             paperBets={paperBets}
-            onBetPlaced={loadData}
+            onBetPlaced={() => refreshAll("paper_bet_created")}
             roundState={roundState}
           />
         )}
 
         {activeTab === "forecast" && (
           <NextColourModule
-            countdown={roundState?.visible_countdown_seconds ?? countdown}
-            phase={roundState?.game_phase ?? phase}
-            currentRoundId={roundState?.current_round_id ?? currentRoundId}
+            countdown={synchronizedCountdown}
+            phase={currentPhase}
+            currentRoundId={currentRoundId}
             roundState={roundState}
             setActiveTab={setActiveTab}
           />
@@ -220,7 +205,7 @@ export const App: React.FC = () => {
         {activeTab === "diagnostics" && <SystemDiagnosticsModule roundState={roundState} />}
 
         {activeTab === "history" && (
-          <HistoricalModule rounds={rounds} onRoundUpdated={loadData} />
+          <HistoricalModule rounds={rounds} onRoundUpdated={() => refreshAll("round_updated")} />
         )}
 
         {activeTab === "stats" && <StatisticalModule stats={stats} />}
@@ -242,7 +227,7 @@ export const App: React.FC = () => {
 
       <footer className="border-t border-slate-900 bg-slate-950/80 py-4 text-center text-xs font-mono text-slate-500">
         <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>Project Chroma Intelligence &copy; 2026 | Local-First Research Terminal</span>
+          <span>Project Chroma Intelligence &copy; 2026 | Authoritative State Sync Engine</span>
           <span className="text-[11px] text-slate-600">
             Strictly Non-Commercial Observation | Mathematical Independence Guarantees Apply
           </span>
@@ -251,5 +236,11 @@ export const App: React.FC = () => {
     </div>
   );
 };
+
+export const App: React.FC = () => (
+  <ChromaSyncProvider>
+    <AppShell />
+  </ChromaSyncProvider>
+);
 
 export default App;

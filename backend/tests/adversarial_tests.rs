@@ -539,14 +539,11 @@ async fn adv_08_empirical_cycle_countdown_sparse_reconciliation_and_heartbeat() 
         .round_state
         .handle_observation_event(&evt, &state.db, &tx)
         .unwrap();
-    assert_eq!(rs.game_phase, "BETTING_OPEN");
-    assert_eq!(rs.countdown_semantics, "EMPIRICAL_CYCLE_SECS");
-    assert!(
-        rs.visible_countdown_seconds.unwrap_or(0) >= 18
-            && rs.visible_countdown_seconds.unwrap_or(0) <= 26,
-        "Expected ~22s empirical countdown, got {:?}",
-        rs.visible_countdown_seconds
-    );
+    // Strict Section 5 directive: when no verified live countdown frame was received,
+    // NEVER fabricate a synthetic ~22s/40s countdown; expose UNKNOWN_COUNTDOWN (None) while still freezing next target.
+    assert_eq!(rs.game_phase, "ROUND_SETTLED");
+    assert_eq!(rs.countdown_semantics, "UNKNOWN_COUNTDOWN");
+    assert_eq!(rs.visible_countdown_seconds, None);
 
     // Next pending prediction was auto-frozen for provisional ID 376134925204531
     let pending_before = state.db.get_latest_pending_prediction().unwrap().unwrap();
@@ -958,4 +955,149 @@ async fn adv_12_streak_alternation_and_round_decision_lifecycle() {
     assert!(sp_list["colour_only_pnl"].as_f64().is_some());
     assert!(sp_list["digit_only_pnl"].as_f64().is_some());
     assert!(sp_list["total_return"].as_f64().is_some());
+}
+
+#[tokio::test]
+async fn adv_13_authoritative_sync_and_five_round_lifecycle() {
+    let (addr, state) = spawn_test_server().await;
+    let base_ts = chrono::Utc::now().timestamp_millis() - 120_000;
+
+    // Seed 12 verified rounds first so statistical models have valid history
+    for i in 0..12 {
+        let rid = format!("{}", 376137000000100_i64 + i);
+        let d = ((i * 7 + 2) % 10) as i32;
+        let mut r = make_round(&rid, d, "1xbet-live-bridge", "LIVE_WEB_OBSERVED");
+        r.observation_ts = base_ts + i * 10_000;
+        r.result_ts = Some(r.observation_ts);
+        r.created_at = r.observation_ts;
+        state.db.insert_round(&r, "Live baseline", "BRIDGE").unwrap();
+    }
+
+    // Subscribe to WebSocket / backend broadcast channel to verify atomic events
+    let mut rx = state.broadcast_tx.subscribe();
+
+    // Missing live countdown initially -> MUST NOT invent 30s or 40s fallback countdown
+    let (_, init_rs) = send_http(addr, "GET", "/api/round/state", None).await;
+    assert_eq!(init_rs["visible_countdown_seconds"], serde_json::Value::Null);
+    assert_eq!(init_rs["verified_observation_count"], 12);
+
+    let mut prev_seq = init_rs["sequence_number"].as_i64().unwrap();
+    let mut prev_snapshot_ids: Vec<String> = Vec::new();
+
+    // Run 5 consecutive full round transitions (ROUND_OPENED -> ROUND_SETTLED)
+    for step in 0..5_i64 {
+        let round_id = format!("{}", 376137000000112_i64 + step);
+        let settle_digit = [2, 9, 4, 1, 8][step as usize];
+        let step_ts = chrono::Utc::now().timestamp_millis();
+
+        // 1. ROUND_OPENED with verified 10s countdown
+        let (c_open, b_open) = send_http(
+            addr,
+            "POST",
+            "/api/observation/sync",
+            Some(json!({
+                "event_name": "ROUND_OPENED",
+                "round_id": round_id,
+                "countdown": 10,
+                "raw_data": { "origin": "https://indian.1xbet.com" },
+                "client_ts": step_ts
+            })),
+        )
+        .await;
+        assert_eq!(c_open, 200);
+        assert_eq!(b_open["round_state"]["current_round_id"], round_id);
+        assert!(b_open["round_state"]["deadline_monotonic_ms"].as_i64().is_some());
+        let seq_open = b_open["round_state"]["sequence_number"].as_i64().unwrap();
+        assert!(seq_open > prev_seq);
+        prev_seq = seq_open;
+
+        // 2. Verify forecast targets THIS open round and excludes target_round_id from its own history
+        let (c_fc, b_fc) = send_http(addr, "GET", "/api/forecast/next", None).await;
+        assert_eq!(c_fc, 200);
+        assert_eq!(b_fc["target_round_id"], round_id);
+        assert_eq!(b_fc["verified_observation_count"], (12 + step) as i64);
+        assert_ne!(b_fc["max_observed_round_id"], round_id);
+        let snap_id = b_fc["immutable_snapshot_token"].as_str().unwrap().to_string();
+        assert!(!prev_snapshot_ids.contains(&snap_id), "Each new target round must get its own distinct snapshot");
+        prev_snapshot_ids.push(snap_id.clone());
+
+        // Verify duplicate ROUND_SETTLED replay guard does NOT increment twice
+        let (c_settle, b_settle) = send_http(
+            addr,
+            "POST",
+            "/api/observation/sync",
+            Some(json!({
+                "event_name": "ROUND_SETTLED",
+                "round_id": round_id,
+                "digit": settle_digit,
+                "raw_data": { "origin": "https://indian.1xbet.com" },
+                "client_ts": step_ts + 10_000
+            })),
+        )
+        .await;
+        assert_eq!(c_settle, 200);
+        let expected_count = (13 + step) as i64;
+        assert_eq!(b_settle["round_state"]["verified_observation_count"], expected_count);
+        assert_eq!(b_settle["round_state"]["latest_settled_round_id"], round_id);
+        assert_eq!(b_settle["round_state"]["latest_settled_digit"], settle_digit);
+        // Without an explicit next-round countdown frame, countdown MUST remain null/UNKNOWN (no 40s hallucination)
+        assert_eq!(b_settle["round_state"]["visible_countdown_seconds"], serde_json::Value::Null);
+        assert_eq!(b_settle["round_state"]["countdown_semantics"], "UNKNOWN_COUNTDOWN");
+
+        // Re-deliver duplicate ROUND_SETTLED (simulating WS/HTTP reconnect replay) -> observation count MUST NOT change!
+        let (c_dup, b_dup) = send_http(
+            addr,
+            "POST",
+            "/api/observation/sync",
+            Some(json!({
+                "event_name": "ROUND_SETTLED",
+                "round_id": round_id,
+                "digit": settle_digit,
+                "raw_data": { "origin": "https://indian.1xbet.com" },
+                "client_ts": step_ts + 10_500
+            })),
+        )
+        .await;
+        assert_eq!(c_dup, 200);
+        assert_eq!(b_dup["round_state"]["verified_observation_count"], expected_count);
+
+        // Check Overview (/api/rounds & /api/stats), Diagnostics (/api/diagnostics), ObservationStatus, and Forecast ALL agree on exact count!
+        let (_, r_body) = send_http(addr, "GET", "/api/rounds?limit=1000", None).await;
+        let (_, s_body) = send_http(addr, "GET", "/api/stats", None).await;
+        let (_, d_body) = send_http(addr, "GET", "/api/diagnostics", None).await;
+        let (_, o_body) = send_http(addr, "GET", "/api/observation/status", None).await;
+        let (_, nf_body) = send_http(addr, "GET", "/api/forecast/next", None).await;
+
+        assert_eq!(r_body["total_count"], expected_count);
+        assert_eq!(s_body["total_rounds"], expected_count);
+        assert_eq!(d_body["total_rounds_in_db"], expected_count);
+        assert_eq!(o_body["total_rounds_ingested"], expected_count);
+        assert_eq!(nf_body["sample_size_evaluated"], expected_count);
+        assert_eq!(nf_body["verified_observation_count"], expected_count);
+        assert_eq!(nf_body["max_observed_round_id"], round_id);
+        assert!(nf_body["previous_prediction_diff"].is_object());
+        assert_eq!(nf_body["previous_prediction_diff"]["previous_round_id"], round_id);
+        assert_eq!(nf_body["previous_prediction_diff"]["actual_digit"], settle_digit);
+    }
+
+    // Confirm broadcast channel emitted PREDICTION_FROZEN, PREDICTION_SETTLED, ROUND_REVEAL, ROUND_STATE_UPDATE
+    let mut saw_reveal = false;
+    let mut saw_frozen = false;
+    let mut saw_settled = false;
+    while let Ok(msg) = rx.try_recv() {
+        match msg.event_type.as_str() {
+            "ROUND_REVEAL" => saw_reveal = true,
+            "PREDICTION_FROZEN" => saw_frozen = true,
+            "PREDICTION_SETTLED" => saw_settled = true,
+            _ => {}
+        }
+    }
+    assert!(saw_reveal && saw_frozen && saw_settled);
+
+    // Check previous predictions remained immutable & settled cleanly
+    let snaps = state.db.get_prediction_snapshots(20).unwrap();
+    for old_id in prev_snapshot_ids {
+        let s = snaps.iter().find(|x| x.id == old_id).unwrap();
+        assert_eq!(s.status, "SETTLED");
+    }
 }

@@ -17,22 +17,21 @@ import {
 import {
   GameRoundState,
   MultiObserverComparison,
-  SystemDiagnosticsPayload,
 } from "../types";
-import {
-  compareObservers,
-  fetchSystemDiagnostics,
-} from "../api";
+import { compareObservers } from "../api";
+import { useChromaData, useChromaLiveClock } from "../context/ChromaSyncContext";
 
 interface SystemDiagnosticsProps {
   roundState?: GameRoundState | null;
 }
 
 export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
-  roundState,
+  roundState: propRoundState,
 }) => {
-  const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsPayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { diagnostics, verifiedObservationCount, initialLoading, refreshAll } = useChromaData();
+  const { roundState: liveRoundState, liveFeedStatus, synchronizedCountdown, observationAgeSecs } = useChromaLiveClock();
+  const roundState = liveRoundState || propRoundState || null;
+  const loading = initialLoading && !diagnostics;
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -44,26 +43,20 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
   const [compResult, setCompResult] = useState<MultiObserverComparison | null>(null);
   const [compLoading, setCompLoading] = useState(false);
 
+  useEffect(() => {
+    if (diagnostics?.observer_comparison) {
+      setCompResult(diagnostics.observer_comparison);
+    }
+  }, [diagnostics?.observer_comparison]);
+
   const loadDiagnostics = async () => {
     try {
-      const data = await fetchSystemDiagnostics();
-      setDiagnostics(data);
-      if (data.observer_comparison) {
-        setCompResult(data.observer_comparison);
-      }
+      await refreshAll("manual_diagnostics");
       setError(null);
     } catch (err: any) {
       setError(err.message || "Failed to load system diagnostics");
-    } finally {
-      setLoading(false);
     }
   };
-
-  useEffect(() => {
-    loadDiagnostics();
-    const interval = setInterval(loadDiagnostics, 3000);
-    return () => clearInterval(interval);
-  }, []);
 
   // Update comparison form defaults from live round state
   useEffect(() => {
@@ -263,7 +256,7 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
             <div className="bg-slate-950/60 border border-slate-800/80 rounded-lg p-3">
               <div className="text-xs text-slate-500 uppercase tracking-wider font-semibold">Rounds in Ledger</div>
               <div className="text-xl font-bold text-slate-100 font-mono mt-1">
-                {diagnostics.total_rounds_in_db}
+                {verifiedObservationCount || diagnostics.total_rounds_in_db}
               </div>
             </div>
             <div className="bg-slate-950/60 border border-slate-800/80 rounded-lg p-3">
@@ -281,10 +274,10 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
             <div className="bg-slate-950/60 border border-slate-800/80 rounded-lg p-3">
               <div className="text-xs text-slate-500 uppercase tracking-wider font-semibold">Feed Status</div>
               <div className="text-sm font-bold font-mono mt-1 flex items-center gap-1.5">
-                {diagnostics.is_feed_stale ? (
-                  <span className="text-amber-400 flex items-center gap-1"><AlertOctagon className="w-3.5 h-3.5" /> STALE</span>
+                {liveFeedStatus === "CONNECTED_FRESH" || liveFeedStatus === "CONNECTED_IDLE" ? (
+                  <span className="text-emerald-400 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> {liveFeedStatus}</span>
                 ) : (
-                  <span className="text-emerald-400 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> HEALTHY</span>
+                  <span className="text-amber-400 flex items-center gap-1"><AlertOctagon className="w-3.5 h-3.5" /> {liveFeedStatus}</span>
                 )}
               </div>
             </div>
@@ -390,15 +383,13 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
               <tr>
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Observation Age</td>
                 <td className="py-2.5 px-3 text-slate-200">
-                  {roundState && roundState.observation_timestamp > 0
-                    ? `${Math.max(0, Math.round((Date.now() - roundState.observation_timestamp) / 1000))}s ago`
-                    : "Awaiting Live Frame"}
+                  {observationAgeSecs !== null ? `${observationAgeSecs}s ago` : "Awaiting Live Frame"}
                 </td>
-                <td className="py-2.5 px-3 text-slate-400">Threshold &lt; 35s</td>
+                <td className="py-2.5 px-3 text-slate-400">Threshold &lt; 35s ({liveFeedStatus})</td>
                 <td className="py-2.5 px-3">
-                  {!roundState || roundState.observation_timestamp === 0 ? (
-                    <span className="text-slate-400 font-bold">IDLE</span>
-                  ) : Math.round((Date.now() - roundState.observation_timestamp) / 1000) <= 35 ? (
+                  {observationAgeSecs === null ? (
+                    <span className="text-slate-400 font-bold">UNKNOWN</span>
+                  ) : observationAgeSecs <= 35 ? (
                     <span className="text-emerald-400 font-bold flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> RECENT</span>
                   ) : (
                     <span className="text-amber-400 font-bold flex items-center gap-1"><AlertOctagon className="w-3.5 h-3.5" /> AGED</span>
@@ -408,9 +399,7 @@ export const SystemDiagnosticsModule: React.FC<SystemDiagnosticsProps> = ({
               <tr>
                 <td className="py-2.5 px-3 text-slate-400 font-semibold">Authoritative Game Countdown</td>
                 <td className="py-2.5 px-3 text-emerald-400 font-bold">
-                  {roundState?.visible_countdown_seconds !== null && roundState?.visible_countdown_seconds !== undefined
-                    ? `${roundState.visible_countdown_seconds}s`
-                    : "IDLE (No Live Observation)"}
+                  {synchronizedCountdown !== null ? `${synchronizedCountdown}s` : "UNKNOWN (Unverified Timer)"}
                 </td>
                 <td className="py-2.5 px-3 text-slate-400">Phase: {roundState?.game_phase || "AWAITING_LIVE_STREAM"}</td>
                 <td className="py-2.5 px-3">

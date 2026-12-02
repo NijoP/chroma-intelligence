@@ -413,9 +413,9 @@ impl IntelligenceOrchestrator {
         time_remaining_secs: Option<i32>,
         phase: &str,
     ) -> NextColourForecast {
-        // Step 1: Retrieve ONLY verified LIVE_WEB_OBSERVED rounds (zero manual/simulated fallback)
+        // Step 1: Retrieve ALL verified LIVE_WEB_OBSERVED rounds (identical window to Overview/Stats)
         let (raw_rounds, data_source) = db
-            .get_research_rounds(300)
+            .get_research_rounds(100_000)
             .unwrap_or_else(|_| (Vec::new(), "NO_LIVE_DATA".to_string()));
 
         // Step 2: Validate source and chronological order (timestamp primary, numeric round_id tie-break)
@@ -444,6 +444,9 @@ impl IntelligenceOrchestrator {
                 }
             }
         };
+
+        // Causal Isolation Guarantee: target round's own outcome MUST NEVER be inside its feature history
+        valid_rounds.retain(|r| r.round_id != target_round_id);
 
         // Check Directive 6: Strict Operational State Handling
         if data_source != "LIVE_WEB_OBSERVED" || valid_rounds.is_empty() {
@@ -562,6 +565,26 @@ impl IntelligenceOrchestrator {
                     combined_outcome: None,
                 };
                 let _ = db.insert_prediction_snapshot(&snap);
+            }
+        }
+
+        // Attach transparent previous vs current prediction comparison (Section 7)
+        if let Ok(recent_snaps) = db.get_prediction_snapshots(15) {
+            if let Some(prev_settled) = recent_snaps.iter().find(|s| s.status == "SETTLED" && s.actual_digit.is_some()) {
+                forecast.previous_prediction_diff = Some(crate::models::PreviousPredictionDiff {
+                    previous_round_id: prev_settled.target_round_id.clone(),
+                    previous_predicted_color: prev_settled.leading_color.clone(),
+                    previous_predicted_prob: prev_settled.leading_prob,
+                    previous_predicted_digit: prev_settled.predicted_digit,
+                    actual_digit: prev_settled.actual_digit.unwrap_or(0),
+                    actual_color: prev_settled.actual_color.clone().unwrap_or_else(|| "UNKNOWN".to_string()),
+                    previous_outcome: prev_settled.evaluated_outcome.clone().unwrap_or_else(|| "PENDING".to_string()),
+                    current_target_round_id: target_round_id.clone(),
+                    current_predicted_color: forecast.leading_estimate.clone(),
+                    current_predicted_prob: forecast.leading_estimate_prob,
+                    current_predicted_digit: forecast.leading_digit,
+                    probability_delta: forecast.leading_estimate_prob - prev_settled.leading_prob,
+                });
             }
         }
 

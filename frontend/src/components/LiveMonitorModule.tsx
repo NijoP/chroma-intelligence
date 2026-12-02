@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { createPaperBet } from "../api";
 import { PaperBet, Round, GameRoundState } from "../types";
+import { useChromaLiveClock } from "../context/ChromaSyncContext";
 
 interface LiveMonitorProps {
   countdown: number | null;
@@ -36,9 +37,14 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
   const [stake, setStake] = useState<number>(100);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const { liveFeedStatus, countdownTotalSecs, observationAgeSecs } = useChromaLiveClock();
 
-  const hasLiveCountdown = countdown !== null && countdown !== undefined && roundState?.source_connection_status === "OBSERVED_LIVE";
+  const hasLiveCountdown =
+    countdown !== null &&
+    countdown !== undefined &&
+    (liveFeedStatus === "CONNECTED_FRESH" || liveFeedStatus === "CONNECTED_IDLE");
   const isLocked = phase === "BETTING_LOCKED" || phase === "ROUND_SETTLED";
+  const ringDenominator = Math.max(countdownTotalSecs || countdown || 10, 1);
 
   const handlePlacePaperBet = async () => {
     if (isLocked) {
@@ -142,22 +148,17 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded text-[10px] uppercase font-mono border ${
-                      roundState?.source_connection_status === "OBSERVED_LIVE"
+                      liveFeedStatus === "CONNECTED_FRESH" || liveFeedStatus === "CONNECTED_IDLE"
                         ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
-                        : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
+                        : liveFeedStatus === "SOURCE_NOT_VERIFIED" || liveFeedStatus === "STALE"
                         ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
-                        : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
-                        ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/30"
+                        : liveFeedStatus === "HISTORICAL_ONLY"
+                        ? "bg-amber-500/10 text-amber-300 border-amber-500/30"
                         : "bg-slate-800 text-slate-400 border-slate-700"
                     }`}
                   >
-                    {roundState?.source_connection_status === "OBSERVED_LIVE"
-                      ? "LIVE_WEB_OBSERVED"
-                      : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
-                      ? "SOURCE_NOT_VERIFIED"
-                      : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
-                      ? "MANUALLY_IMPORTED"
-                      : "NO_LIVE_DATA"}
+                    {liveFeedStatus}
+                    {observationAgeSecs !== null ? ` (${observationAgeSecs}s ago)` : ""}
                   </span>
                 </div>
               </div>
@@ -195,7 +196,11 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
                     }`}
                     fill="transparent"
                     strokeDasharray={452.39}
-                    strokeDashoffset={452.39 * (1 - Math.min(1, Math.max(0, (countdown ?? 0) / 10)))}
+                    strokeDashoffset={
+                      hasLiveCountdown
+                        ? 452.39 * (1 - Math.min(1, Math.max(0, (countdown ?? 0) / ringDenominator)))
+                        : 452.39
+                    }
                     strokeLinecap="round"
                   />
                 </svg>
@@ -208,7 +213,7 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
                         <span className="text-sm font-normal text-slate-500">s</span>
                       </>
                     ) : (
-                      <span className="text-xl text-slate-400">IDLE</span>
+                      <span className="text-xl text-slate-400">UNKNOWN</span>
                     )}
                   </span>
                   <span
@@ -216,7 +221,11 @@ export const LiveMonitorModule: React.FC<LiveMonitorProps> = ({
                       !hasLiveCountdown ? "text-slate-500" : (countdown ?? 0) <= 4 ? "text-amber-400" : "text-emerald-400"
                     }`}
                   >
-                    {!hasLiveCountdown ? "AWAITING LIVE" : isLocked ? "CUTOFF SEALED" : "OBSERVING"}
+                    {!hasLiveCountdown
+                      ? roundState?.countdown_semantics || "UNVERIFIED TIMER"
+                      : isLocked
+                      ? "CUTOFF SEALED"
+                      : "OBSERVING"}
                   </span>
                 </div>
               </div>

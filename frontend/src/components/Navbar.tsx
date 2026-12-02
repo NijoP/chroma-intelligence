@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { GameRoundState, ModuleTab } from "../types";
+import { useChromaLiveClock } from "../context/ChromaSyncContext";
 
 interface NavbarProps {
   activeTab: ModuleTab;
@@ -31,6 +32,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   totalRounds,
   roundState,
 }) => {
+  const { liveFeedStatus, observationAgeSecs } = useChromaLiveClock();
   const navItems: { id: ModuleTab; label: string; icon: React.ReactNode; letter: string }[] = [
     { id: "overview", label: "Overview", icon: <Activity className="w-4 h-4" />, letter: "A" },
     { id: "live", label: "Live Monitor", icon: <Radio className="w-4 h-4" />, letter: "B" },
@@ -90,43 +92,51 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             </div>
 
-            {/* Provenance-Aware Source Status */}
+            {/* Mobile + Desktop Rounds badge */}
+            <div className="flex md:hidden items-center space-x-1.5 text-[11px] font-mono text-slate-300 bg-slate-900 px-2 py-1 rounded border border-slate-800">
+              <span className="text-slate-500">N=</span>
+              <span className="font-bold">{totalRounds}</span>
+            </div>
+
+            {/* Canonical Authoritative Source Status */}
             <div className="flex items-center space-x-2 text-xs font-mono px-2.5 py-1 rounded bg-slate-900 border border-slate-800">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  !wsConnected
+                  liveFeedStatus === "RECONNECTING" || liveFeedStatus === "DISCONNECTED"
                     ? "bg-red-500"
-                    : roundState?.source_connection_status === "OBSERVED_LIVE"
+                    : liveFeedStatus === "CONNECTED_FRESH" || liveFeedStatus === "CONNECTED_IDLE"
                     ? "bg-emerald-400 animate-pulse"
-                    : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
+                    : liveFeedStatus === "STALE" || liveFeedStatus === "SOURCE_NOT_VERIFIED"
                     ? "bg-amber-400 animate-pulse"
-                    : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
-                    ? "bg-cyan-400"
-                    : totalRounds > 0
+                    : liveFeedStatus === "HISTORICAL_ONLY"
                     ? "bg-amber-400"
                     : "bg-slate-500"
                 }`}
               />
               <span
                 className={
-                  !wsConnected
-                    ? "text-red-400"
-                    : roundState?.source_connection_status === "OBSERVED_LIVE"
+                  liveFeedStatus === "RECONNECTING" || liveFeedStatus === "DISCONNECTED"
+                    ? "text-red-400 font-bold"
+                    : liveFeedStatus === "CONNECTED_FRESH" || liveFeedStatus === "CONNECTED_IDLE"
                     ? "text-emerald-400 font-bold"
-                    : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
+                    : liveFeedStatus === "STALE" || liveFeedStatus === "SOURCE_NOT_VERIFIED"
                     ? "text-amber-400 font-bold"
-                    : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
-                    ? "text-cyan-400 font-bold"
-                    : totalRounds > 0
-                    ? "text-amber-400 font-bold"
+                    : liveFeedStatus === "HISTORICAL_ONLY"
+                    ? "text-amber-300 font-bold"
                     : "text-slate-400 font-bold"
                 }
               >
-                {!wsConnected
+                {liveFeedStatus === "RECONNECTING" || !wsConnected
                   ? "WS RECONNECTING"
-                  : roundState?.source_connection_status === "OBSERVED_LIVE"
+                  : liveFeedStatus === "CONNECTED_FRESH"
                   ? "LIVE FEED (1xBet #101345)"
-                  : roundState?.source_connection_status === "SOURCE_NOT_VERIFIED"
+                  : liveFeedStatus === "CONNECTED_IDLE"
+                  ? `LIVE IDLE (${observationAgeSecs ?? 0}s)`
+                  : liveFeedStatus === "STALE"
+                  ? `FEED STALE (${observationAgeSecs ?? 0}s)`
+                  : liveFeedStatus === "DISCONNECTED"
+                  ? "LIVE DISCONNECTED"
+                  : liveFeedStatus === "SOURCE_NOT_VERIFIED"
                   ? "SOURCE NOT VERIFIED"
                   : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                   ? "MANUAL OBSERVED"

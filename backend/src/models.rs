@@ -622,6 +622,22 @@ pub struct ResearchReasoning8Q {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviousPredictionDiff {
+    pub previous_round_id: String,
+    pub previous_predicted_color: String,
+    pub previous_predicted_prob: f64,
+    pub previous_predicted_digit: Option<i32>,
+    pub actual_digit: i32,
+    pub actual_color: String,
+    pub previous_outcome: String,
+    pub current_target_round_id: String,
+    pub current_predicted_color: String,
+    pub current_predicted_prob: f64,
+    pub current_predicted_digit: i32,
+    pub probability_delta: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NextColourForecast {
     pub target_round_id: String,
     pub forecast_ts: i64,
@@ -650,6 +666,11 @@ pub struct NextColourForecast {
     pub digit_leaders: Option<DigitRoleLeaders>,
     pub round_decision: Option<RoundDecisionStatus>,
     pub self_improvement: Option<SelfImprovementReport>,
+    pub previous_prediction_diff: Option<PreviousPredictionDiff>,
+    pub verified_observation_count: usize,
+    pub max_observed_round_id: String,
+    pub data_snapshot_version: String,
+    pub state_sequence_number: i64,
     pub research_intelligence_state: String, // "VALIDATED_EXPERIMENTAL_MODEL", "RESEARCH_IN_PROGRESS", "NO_VALIDATED_PREDICTIVE_SIGNAL"
     pub status_badge_color: String, // "GREEN", "YELLOW", "GREY"
     pub status_explanation: String,
@@ -1007,11 +1028,20 @@ pub struct GameRoundState {
     pub next_target_round_id: String,
     pub game_phase: String, // "BETTING_OPEN", "BETTING_LOCKED", "RESULT_REVEALING", "ROUND_SETTLED"
     pub visible_countdown_seconds: Option<i32>,
-    pub countdown_semantics: String, // "BETTING_CLOSING_SECS", "RESULT_REVEAL_SECS", "NEXT_ROUND_INIT_SECS", "UNKNOWN"
+    pub countdown_total_secs: Option<i32>,
+    pub countdown_semantics: String, // "BETTING_CLOSING_SECS", "RESULT_REVEAL_SECS", "UNKNOWN_COUNTDOWN"
     pub forecast_decision_window_secs: Option<i32>,
     pub observation_timestamp: i64,
+    pub server_ts: i64,
     pub deadline_monotonic_ms: Option<i64>,
     pub last_verified_result: Option<RoundResultSummary>,
+    pub latest_settled_round_id: Option<String>,
+    pub latest_settled_digit: Option<i32>,
+    pub latest_settled_color: Option<String>,
+    pub verified_observation_count: usize,
+    pub data_snapshot_version: String,
+    pub last_processed_event_id: Option<String>,
+    pub live_feed_status: String, // "CONNECTED_FRESH", "CONNECTED_IDLE", "STALE", "DISCONNECTED", "HISTORICAL_ONLY", "SOURCE_NOT_VERIFIED", "NO_LIVE_DATA"
     pub source_connection_status: String, // "OBSERVED_LIVE", "MANUAL_VERIFIED", "SIMULATED", "DISCONNECTED", "STALE_DATA"
     pub source_provenance: String,        // "LIVE_OBSERVED", "MANUAL_VERIFIED", "SIMULATED_TEST"
     pub data_freshness: String,           // "FRESH", "STALE", "SIMULATED"

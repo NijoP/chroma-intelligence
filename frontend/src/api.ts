@@ -21,11 +21,25 @@ import {
 
 const BASE_URL = "/api";
 
-export async function fetchRounds(limit = 100, offset = 0, asc = false): Promise<Round[]> {
+export async function fetchRounds(limit = 1000, offset = 0, asc = false): Promise<Round[]> {
   const res = await fetch(`${BASE_URL}/rounds?limit=${limit}&offset=${offset}&asc=${asc}`);
   if (!res.ok) throw new Error(`Failed to fetch rounds: ${res.statusText}`);
   const data = await res.json();
   return data.rounds;
+}
+
+export async function fetchRoundsWithTotal(
+  limit = 1000,
+  offset = 0,
+  asc = false
+): Promise<{ rounds: Round[]; total_count: number }> {
+  const res = await fetch(`${BASE_URL}/rounds?limit=${limit}&offset=${offset}&asc=${asc}`);
+  if (!res.ok) throw new Error(`Failed to fetch rounds: ${res.statusText}`);
+  const data = await res.json();
+  return {
+    rounds: data.rounds || [],
+    total_count: typeof data.total_count === "number" ? data.total_count : (data.rounds?.length ?? 0),
+  };
 }
 
 export async function fetchStats(): Promise<StatsSummary> {

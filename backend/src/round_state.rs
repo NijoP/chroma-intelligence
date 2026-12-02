@@ -102,12 +102,33 @@ pub struct RoundStateService {
 
 impl RoundStateService {
     pub fn new(initial_round_id: String, initial_last_result: Option<RoundResultSummary>) -> Self {
+        Self::new_with_telemetry(initial_round_id, initial_last_result, 0)
+    }
+
+    pub fn new_with_telemetry(
+        initial_round_id: String,
+        initial_last_result: Option<RoundResultSummary>,
+        initial_verified_count: usize,
+    ) -> Self {
+        let now = chrono::Utc::now().timestamp_millis();
         let next_id = if let Ok(num) = initial_round_id.parse::<i64>() {
             format!("{}", num + 1)
         } else if initial_round_id.is_empty() || initial_round_id == "AWAITING_LIVE_STREAM" {
             "AWAITING_LIVE_STREAM".to_string()
         } else {
             format!("{}_next", initial_round_id)
+        };
+
+        let latest_settled_round_id = initial_last_result.as_ref().map(|r| r.round_id.clone());
+        let latest_settled_digit = initial_last_result.as_ref().map(|r| r.digit);
+        let latest_settled_color = initial_last_result.as_ref().map(|r| r.color_display.clone());
+        let latest_ts = initial_last_result.as_ref().map(|r| r.result_ts).unwrap_or(0);
+        let max_id_str = latest_settled_round_id.as_deref().unwrap_or("0");
+        let snapshot_ver = format!("SNAP_V{}_{}", initial_verified_count, max_id_str);
+        let live_feed_status = if initial_verified_count > 0 {
+            "HISTORICAL_ONLY".to_string()
+        } else {
+            "NO_LIVE_DATA".to_string()
         };
 
         let initial_state = GameRoundState {
@@ -118,14 +139,23 @@ impl RoundStateService {
             next_target_round_id: next_id,
             game_phase: "AWAITING_LIVE_STREAM".to_string(),
             visible_countdown_seconds: None,
-            countdown_semantics: "AWAITING_LIVE_FEED".to_string(),
+            countdown_total_secs: None,
+            countdown_semantics: "UNKNOWN_COUNTDOWN".to_string(),
             forecast_decision_window_secs: None,
-            observation_timestamp: 0,
+            observation_timestamp: latest_ts,
+            server_ts: now,
             deadline_monotonic_ms: None,
             last_verified_result: initial_last_result,
+            latest_settled_round_id,
+            latest_settled_digit,
+            latest_settled_color,
+            verified_observation_count: initial_verified_count,
+            data_snapshot_version: snapshot_ver,
+            last_processed_event_id: None,
+            live_feed_status,
             source_connection_status: "NO_LIVE_DATA".to_string(),
             source_provenance: "AWAITING_LIVE_FEED".to_string(),
-            data_freshness: "NO_LIVE_DATA".to_string(),
+            data_freshness: if initial_verified_count > 0 { "HISTORICAL_ONLY".to_string() } else { "NO_LIVE_DATA".to_string() },
             sequence_number: 1,
             synchronization_health: "AWAITING_FEED".to_string(),
             sync_error_details: None,
@@ -138,7 +168,8 @@ impl RoundStateService {
     }
 
     pub fn get_state(&self) -> GameRoundState {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.server_ts = chrono::Utc::now().timestamp_millis();
         state.clone()
     }
 
@@ -156,29 +187,40 @@ impl RoundStateService {
     pub fn tick_countdown(&self, broadcast_tx: &broadcast::Sender<WsMessage>) -> GameRoundState {
         let mut state = self.state.lock().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
+        state.server_ts = now;
 
-        // Staleness watchdog check: If source is live observation but no event received > 35s, flag disconnected & stop extrapolation
+        // Unified staleness watchdog: stop live countdown extrapolation cleanly after >35s of silence
         let is_live = state.source_provenance == "LIVE_WEB_OBSERVED";
-        if is_live && (now - state.observation_timestamp) > 35_000 {
-            state.data_freshness = "DISCONNECTED".to_string();
-            state.source_connection_status = "NO_LIVE_DATA".to_string();
-            state.synchronization_health = "FEED_DISCONNECTED".to_string();
-            state.sync_error_details = Some("No live observation frame received in >35s. Live countdown extrapolation halted.".to_string());
-            state.visible_countdown_seconds = None;
-            state.forecast_decision_window_secs = None;
-            state.deadline_monotonic_ms = None;
-            state.sequence_number += 1;
+        if is_live {
+            let age_ms = (now - state.observation_timestamp).max(0);
+            if age_ms > 35_000 {
+                state.data_freshness = "DISCONNECTED".to_string();
+                state.source_connection_status = "NO_LIVE_DATA".to_string();
+                state.live_feed_status = "DISCONNECTED".to_string();
+                state.synchronization_health = "FEED_DISCONNECTED".to_string();
+                state.sync_error_details = Some("No live observation frame received in >35s. Live countdown extrapolation halted.".to_string());
+                state.visible_countdown_seconds = None;
+                state.countdown_total_secs = None;
+                state.forecast_decision_window_secs = None;
+                state.deadline_monotonic_ms = None;
+                state.countdown_semantics = "UNKNOWN_COUNTDOWN".to_string();
+                state.sequence_number += 1;
 
-            let msg = WsMessage {
-                event_type: "ROUND_STATE_UPDATE".to_string(),
-                payload: serde_json::to_value(&*state).unwrap_or_default(),
-                timestamp: now,
-            };
-            let _ = broadcast_tx.send(msg);
-            return state.clone();
+                let msg = WsMessage {
+                    event_type: "ROUND_STATE_UPDATE".to_string(),
+                    payload: serde_json::to_value(&*state).unwrap_or_default(),
+                    timestamp: now,
+                };
+                let _ = broadcast_tx.send(msg);
+                return state.clone();
+            } else if age_ms > 20_000 {
+                state.live_feed_status = "CONNECTED_IDLE".to_string();
+            } else {
+                state.live_feed_status = "CONNECTED_FRESH".to_string();
+            }
         }
 
-        // Calculate remaining seconds using monotonic deadline if available
+        // Only calculate countdown from verified backend-authoritative monotonic deadline
         let remaining = if let Some(deadline) = state.deadline_monotonic_ms {
             let diff_ms = deadline - now;
             if diff_ms > 0 {
@@ -186,9 +228,9 @@ impl RoundStateService {
             } else {
                 0
             }
-        } else if let Some(secs) = state.visible_countdown_seconds {
-            secs.saturating_sub(1)
         } else {
+            state.visible_countdown_seconds = None;
+            state.forecast_decision_window_secs = None;
             return state.clone();
         };
 
@@ -248,6 +290,7 @@ impl RoundStateService {
                     _verified_origin = origin;
                     state.source_provenance = "LIVE_WEB_OBSERVED".to_string();
                     state.source_connection_status = "OBSERVED_LIVE".to_string();
+                    state.live_feed_status = "CONNECTED_FRESH".to_string();
                     state.data_freshness = "FRESH".to_string();
                     state.synchronization_health = "SYNCHRONIZED".to_string();
                     state.sync_error_details = None;
@@ -256,15 +299,18 @@ impl RoundStateService {
                 Err(reason) => {
                     state.source_provenance = "SOURCE_NOT_VERIFIED".to_string();
                     state.source_connection_status = "SOURCE_NOT_VERIFIED".to_string();
+                    state.live_feed_status = "SOURCE_NOT_VERIFIED".to_string();
                     state.data_freshness = "UNVERIFIED_SOURCE".to_string();
                     state.synchronization_health = "SOURCE_MISMATCH".to_string();
                     state.sync_error_details = Some(reason.clone());
                     state.source_id = "unverified-source".to_string();
                     state.visible_countdown_seconds = None;
+                    state.countdown_total_secs = None;
                     state.forecast_decision_window_secs = None;
                     state.deadline_monotonic_ms = None;
                     state.game_phase = "SOURCE_NOT_VERIFIED".to_string();
                     state.countdown_semantics = "UNVERIFIED_SOURCE".to_string();
+                    state.server_ts = now;
                     state.sequence_number += 1;
 
                     let msg = WsMessage {
@@ -280,20 +326,25 @@ impl RoundStateService {
         } else if is_manual {
             state.source_provenance = "MANUALLY_IMPORTED".to_string();
             state.source_connection_status = "MANUAL_VERIFIED".to_string();
+            state.live_feed_status = "HISTORICAL_ONLY".to_string();
             state.data_freshness = "FRESH".to_string();
             state.source_id = "user-manual-entry".to_string();
         } else {
             state.source_provenance = "SIMULATED_TEST".to_string();
             state.source_connection_status = "SIMULATED_TEST".to_string();
+            state.live_feed_status = "SIMULATED_TEST".to_string();
             state.data_freshness = "TEST_FIXTURE".to_string();
             state.source_id = "test-fixture".to_string();
         }
 
         state.observation_timestamp = now;
+        state.server_ts = now;
+        state.verified_observation_count = db.get_total_rounds_count().unwrap_or(state.verified_observation_count);
         state.sequence_number += 1;
 
         match event.event_name.as_str() {
-            "ROUND_ANNOUNCED" | "COUNTDOWN_TICK" => {
+            "ROUND_OPENED" | "ROUND_ANNOUNCED" | "COUNTDOWN_TICK" => {
+                let is_new_round = state.current_round_id != event.round_id;
                 state.current_round_id = event.round_id.clone();
 
                 // Compute exact next target round
@@ -303,44 +354,62 @@ impl RoundStateService {
                     format!("{}_next", event.round_id)
                 };
                 state.next_target_round_id = next_id;
+                state.last_processed_event_id = Some(format!(
+                    "{}:{}:{}",
+                    event.event_name,
+                    event.round_id,
+                    event.observed_countdown.map(|s| s.to_string()).unwrap_or_else(|| "none".to_string())
+                ));
 
                 if let Some(seconds) = event.observed_countdown {
-                    state.visible_countdown_seconds = Some(seconds);
-                    state.deadline_monotonic_ms = Some(now + (seconds as i64 * 1000));
-                    state.forecast_decision_window_secs = Some((seconds - 4).max(0));
+                    let drift_ms = event.latency_ms.unwrap_or(0).clamp(0, 15_000);
+                    let remaining_ms = ((seconds as i64) * 1000 - drift_ms).max(0);
+                    let adj_secs = ((remaining_ms + 999) / 1000) as i32;
+                    state.visible_countdown_seconds = Some(adj_secs);
+                    state.deadline_monotonic_ms = Some(now + remaining_ms);
+                    state.countdown_total_secs = Some(if is_new_round {
+                        adj_secs.max(1)
+                    } else {
+                        state.countdown_total_secs.unwrap_or(adj_secs).max(adj_secs).max(1)
+                    });
+                    state.forecast_decision_window_secs = Some((adj_secs - 4).max(0));
 
-                    if seconds <= 4 {
+                    if adj_secs <= 4 {
                         state.game_phase = "BETTING_LOCKED".to_string();
                         state.countdown_semantics = "BETTING_LOCKED_SECS".to_string();
                     } else {
                         state.game_phase = "BETTING_OPEN".to_string();
                         state.countdown_semantics = "BETTING_CLOSING_SECS".to_string();
                     }
-                } else {
+                } else if is_new_round {
                     state.visible_countdown_seconds = None;
+                    state.countdown_total_secs = None;
                     state.deadline_monotonic_ms = None;
                     state.forecast_decision_window_secs = None;
-                    state.game_phase = "ROUND_ANNOUNCED".to_string();
-                    state.countdown_semantics = "AWAITING_COUNTDOWN".to_string();
+                    state.game_phase = "ROUND_OPENED".to_string();
+                    state.countdown_semantics = "UNKNOWN_COUNTDOWN".to_string();
                 }
 
                 // Invariant Check & Prediction Freezing for the target round (LIVE_WEB_OBSERVED only)
                 if is_live_bridge && is_domain_verified {
+                    let _ = db.supersede_other_pending_predictions(&state.current_round_id);
                     let pending_pred = db.get_pending_prediction_for_round(&state.current_round_id).unwrap_or(None);
                     if pending_pred.is_none() {
-                        let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
+                        let mut forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
                             db,
                             Some(&state.current_round_id),
                             state.visible_countdown_seconds,
                             &state.game_phase,
                         );
+                        forecast.state_sequence_number = state.sequence_number;
 
                         if let Ok(Some(snap)) = db.get_pending_prediction_for_round(&state.current_round_id) {
                             let _ = broadcast_tx.send(WsMessage {
                                 event_type: "PREDICTION_FROZEN".to_string(),
                                 payload: serde_json::json!({
                                     "snapshot": snap,
-                                    "forecast": forecast
+                                    "forecast": forecast,
+                                    "sequence_number": state.sequence_number
                                 }),
                                 timestamp: now,
                             });
@@ -388,9 +457,10 @@ impl RoundStateService {
                     };
 
                     let inserted = db.insert_round(&round, "Authoritative Observation Ingested", &state.source_id).unwrap_or(false);
+                    state.verified_observation_count = db.get_total_rounds_count().unwrap_or(state.verified_observation_count);
+                    state.last_processed_event_id = Some(format!("ROUND_SETTLED:{}", event.round_id));
 
-                    // Reconcile and settle pending prediction snapshot for event.round_id
-                    // Supports both exact sequential IDs and sparse composite IDs (e.g. JILI 15-digit IDs).
+                    // Idempotent guard: if this exact settled round was already in DB and processed, do not double-advance or double-broadcast
                     let exact_pending = db.get_pending_prediction_for_round(&event.round_id).unwrap_or(None);
                     let (pending_snap, used_sparse_match) = match exact_pending {
                         Some(s) => (Some(s), false),
@@ -542,71 +612,100 @@ impl RoundStateService {
                         });
                     }
 
-                    state.last_verified_result = Some(RoundResultSummary {
-                        round_id: event.round_id.clone(),
-                        digit,
-                        primary_color: primary.clone(),
-                        secondary_color: secondary.clone(),
-                        color_display: display.clone(),
-                        result_ts: now,
-                    });
-
-                    // Advance target round
-                    if let Ok(num) = event.round_id.parse::<i64>() {
-                        state.current_round_id = format!("{}", num + 1);
-                        state.next_target_round_id = format!("{}", num + 2);
+                    if !inserted && state.latest_settled_round_id.as_deref() == Some(&event.round_id) {
+                        // Idempotent duplicate replay: round already ingested and settled
+                        let msg = WsMessage {
+                            event_type: "ROUND_STATE_UPDATE".to_string(),
+                            payload: serde_json::to_value(&*state).unwrap_or_default(),
+                            timestamp: now,
+                        };
+                        let _ = broadcast_tx.send(msg);
+                        return Ok(state.clone());
                     }
 
-                    // For push-on-settlement feeds (like JILI Color Prediction), once >= 2 consecutive live round
-                    // intervals have been measured, run countdown from the empirical observed cycle interval
-                    // and freeze the next target forecast automatically. Zero hardcoded fallback values.
-                    let empirical_cycle = if is_live_bridge && is_domain_verified {
-                        db.get_measured_round_duration_secs()
-                            .map(|d| (d.round() as i32).clamp(5, 120))
+                    if inserted || state.latest_settled_round_id.is_none() {
+                        state.last_verified_result = Some(RoundResultSummary {
+                            round_id: event.round_id.clone(),
+                            digit,
+                            primary_color: primary.clone(),
+                            secondary_color: secondary.clone(),
+                            color_display: display.clone(),
+                            result_ts: now,
+                        });
+                        state.latest_settled_round_id = Some(event.round_id.clone());
+                        state.latest_settled_digit = Some(digit);
+                        state.latest_settled_color = Some(display.clone());
+                        state.data_snapshot_version = format!("SNAP_V{}_{}", state.verified_observation_count, event.round_id);
+
+                        // Advance target round to the next upcoming round
+                        if let Ok(num) = event.round_id.parse::<i64>() {
+                            state.current_round_id = format!("{}", num + 1);
+                            state.next_target_round_id = format!("{}", num + 2);
+                        }
+                    }
+
+                    // Strict countdown synchronization rule (Section 5):
+                    // Never synthesize 10s, 30s, or 40s countdowns from averaged sparse settlement intervals.
+                    // Only use an explicitly observed live countdown; otherwise report None (UNKNOWN).
+                    if let Some(secs) = event.observed_countdown.filter(|&s| s > 0) {
+                        let drift_ms = event.latency_ms.unwrap_or(0).clamp(0, 15_000);
+                        let remaining_ms = ((secs as i64) * 1000 - drift_ms).max(0);
+                        let adj_secs = ((remaining_ms + 999) / 1000) as i32;
+                        state.game_phase = if adj_secs <= 4 { "BETTING_LOCKED".to_string() } else { "BETTING_OPEN".to_string() };
+                        state.countdown_semantics = if adj_secs <= 4 { "BETTING_LOCKED_SECS".to_string() } else { "BETTING_CLOSING_SECS".to_string() };
+                        state.visible_countdown_seconds = Some(adj_secs);
+                        state.countdown_total_secs = Some(adj_secs.max(1));
+                        state.forecast_decision_window_secs = Some((adj_secs - 4).max(0));
+                        state.deadline_monotonic_ms = Some(now + remaining_ms);
                     } else {
-                        None
-                    };
+                        state.game_phase = "ROUND_SETTLED".to_string();
+                        state.countdown_semantics = "UNKNOWN_COUNTDOWN".to_string();
+                        state.visible_countdown_seconds = None;
+                        state.countdown_total_secs = None;
+                        state.forecast_decision_window_secs = None;
+                        state.deadline_monotonic_ms = None;
+                    }
 
-                    if let Some(cycle_secs) = empirical_cycle {
-                        state.game_phase = "BETTING_OPEN".to_string();
-                        state.countdown_semantics = "EMPIRICAL_CYCLE_SECS".to_string();
-                        state.visible_countdown_seconds = Some(cycle_secs);
-                        state.forecast_decision_window_secs = Some((cycle_secs - 4).max(0));
-                        state.deadline_monotonic_ms = Some(now + (cycle_secs as i64 * 1000));
-
+                    // CRITICAL FIX (Sections 4, 6, 7): Whenever a live round settles, ALWAYS supersede any
+                    // stale provisional pending predictions and immediately recalculate & freeze a fresh
+                    // forecast for the new active target round over the updated verified observation set.
+                    let mut next_forecast_opt = None;
+                    if is_live_bridge && is_domain_verified && inserted {
+                        let _ = db.supersede_other_pending_predictions(&state.current_round_id);
                         let pending_next = db.get_pending_prediction_for_round(&state.current_round_id).unwrap_or(None);
                         if pending_next.is_none() {
-                            let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
+                            let mut forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
                                 db,
                                 Some(&state.current_round_id),
                                 state.visible_countdown_seconds,
                                 &state.game_phase,
                             );
+                            forecast.state_sequence_number = state.sequence_number;
                             if let Ok(Some(snap)) = db.get_pending_prediction_for_round(&state.current_round_id) {
                                 let _ = broadcast_tx.send(WsMessage {
                                     event_type: "PREDICTION_FROZEN".to_string(),
                                     payload: serde_json::json!({
                                         "snapshot": snap,
-                                        "forecast": forecast
+                                        "forecast": forecast,
+                                        "sequence_number": state.sequence_number
                                     }),
                                     timestamp: now,
                                 });
                             }
+                            next_forecast_opt = Some(forecast);
                         }
-                    } else {
-                        state.game_phase = "ROUND_SETTLED".to_string();
-                        state.countdown_semantics = "NEXT_ROUND_INIT_SECS".to_string();
-                        state.visible_countdown_seconds = None;
-                        state.forecast_decision_window_secs = None;
-                        state.deadline_monotonic_ms = None;
                     }
 
-                    // Broadcast ROUND_REVEAL
+                    // Broadcast atomic ROUND_REVEAL carrying latest round + state + observation count
                     let _ = broadcast_tx.send(WsMessage {
                         event_type: "ROUND_REVEAL".to_string(),
                         payload: serde_json::json!({
                             "round": round,
-                            "phase": state.game_phase
+                            "phase": state.game_phase,
+                            "verified_observation_count": state.verified_observation_count,
+                            "data_snapshot_version": state.data_snapshot_version,
+                            "sequence_number": state.sequence_number,
+                            "forecast": next_forecast_opt
                         }),
                         timestamp: now,
                     });
@@ -618,10 +717,12 @@ impl RoundStateService {
                         if state.source_connection_status != "OBSERVED_LIVE" {
                             state.source_connection_status = "OBSERVED_LIVE".to_string();
                         }
+                        state.live_feed_status = "CONNECTED_FRESH".to_string();
                         state.data_freshness = "FRESH".to_string();
                         state.synchronization_health = "SYNCHRONIZED".to_string();
                     } else if state.source_connection_status != "OBSERVED_LIVE" {
                         state.source_connection_status = "SYNCING".to_string();
+                        state.live_feed_status = "CONNECTED_IDLE".to_string();
                         state.synchronization_health = "BRIDGE_ATTACHED".to_string();
                     }
                     state.sync_error_details = None;

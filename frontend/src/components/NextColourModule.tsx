@@ -25,24 +25,14 @@ import {
   ArrowRight,
 } from "lucide-react";
 import {
-  AdvancedOptimizationPayload,
+  CompatibleDigitCandidate,
   DigitProb,
   GameRoundState,
   ModelAuditResult,
   ModuleTab,
-  NextColourForecast,
-  ObservationStatus,
   PaperPredictionScore,
-  PredictionSnapshot,
-  SystemDiagnosticsPayload,
 } from "../types";
-import {
-  fetchAdvancedModels,
-  fetchLatestPrediction,
-  fetchNextColourForecast,
-  fetchObservationStatus,
-  fetchSystemDiagnostics,
-} from "../api";
+import { useChromaData, useChromaLiveClock } from "../context/ChromaSyncContext";
 import { NextColourResearchPanels } from "./NextColourResearchPanels";
 
 interface NextColourModuleProps {
@@ -57,49 +47,37 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
   countdown,
   phase,
   currentRoundId,
-  roundState,
+  roundState: propRoundState,
   setActiveTab,
 }) => {
-  const [forecast, setForecast] = useState<NextColourForecast | null>(null);
-  const [obsStatus, setObsStatus] = useState<ObservationStatus | null>(null);
-  const [advancedData, setAdvancedData] = useState<AdvancedOptimizationPayload | null>(null);
-  const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsPayload | null>(null);
-  const [latestSnapshot, setLatestSnapshot] = useState<PredictionSnapshot | null>(null);
+  const {
+    forecast,
+    obsStatus,
+    advancedData,
+    diagnostics,
+    latestSnapshot,
+    verifiedObservationCount,
+    initialLoading,
+    lastDataSyncTs,
+  } = useChromaData();
+  const {
+    roundState: liveRoundState,
+    liveFeedStatus,
+    synchronizedCountdown,
+    observationAgeSecs,
+  } = useChromaLiveClock();
+
+  const roundState = liveRoundState || propRoundState || null;
   const [selectedModelId, setSelectedModelId] = useState<string>("");
-  const [loading, setLoading] = useState(true);
   const [showObsModal, setShowObsModal] = useState(false);
 
-  const loadData = async () => {
-    try {
-      const [fData, oData, aData, dData, sData] = await Promise.all([
-        fetchNextColourForecast(),
-        fetchObservationStatus(),
-        fetchAdvancedModels(),
-        fetchSystemDiagnostics().catch(() => null),
-        fetchLatestPrediction().catch(() => null),
-      ]);
-      setForecast(fData);
-      setObsStatus(oData);
-      setAdvancedData(aData);
-      if (dData) setDiagnostics(dData);
-      if (sData) setLatestSnapshot(sData);
-      if (aData && aData.models_ranked.length > 0 && !selectedModelId) {
-        setSelectedModelId(aData.models_ranked[0].model_id);
-      }
-    } catch (err) {
-      console.error("Failed to load forecast & optimization data:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadData();
-    const interval = setInterval(loadData, 4000);
-    return () => clearInterval(interval);
-  }, []);
+    if (advancedData && advancedData.models_ranked.length > 0 && !selectedModelId) {
+      setSelectedModelId(advancedData.models_ranked[0].model_id);
+    }
+  }, [advancedData, selectedModelId]);
 
-  if (loading || !forecast || !advancedData) {
+  if ((initialLoading && !forecast) || !forecast || !advancedData) {
     return (
       <div className="flex flex-col items-center justify-center py-28 text-slate-400 font-mono space-y-4">
         <RefreshCw className="w-8 h-8 animate-spin text-emerald-400" />
@@ -111,40 +89,30 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
   const redIndicator = forecast.color_indicators.find((c) => c.color === "RED");
   const greenIndicator = forecast.color_indicators.find((c) => c.color === "GREEN");
   const violetIndicator = forecast.color_indicators.find((c) => c.color === "VIOLET");
+  const effectiveCountdown = synchronizedCountdown !== null ? synchronizedCountdown : countdown;
   const currentPhase = roundState?.game_phase || phase;
   const isLocked =
     currentPhase === "BETTING_LOCKED" ||
     currentPhase === "AWAITING_LIVE_SETTLEMENT" ||
     currentPhase === "ROUND_SETTLED" ||
-    (roundState?.visible_countdown_seconds !== null &&
-      roundState?.visible_countdown_seconds !== undefined &&
-      roundState.visible_countdown_seconds <= 4);
-  const isLiveConnected =
-    roundState?.source_connection_status === "OBSERVED_LIVE" &&
-    !diagnostics?.is_feed_stale &&
-    roundState?.data_freshness !== "DISCONNECTED";
-  const isSourceUnverified = roundState?.source_connection_status === "SOURCE_NOT_VERIFIED";
-  const liveCount = obsStatus?.total_rounds_ingested || 0;
-  const hasHistoricalArchive =
-    (forecast.sample_size_evaluated || liveCount) > 0 &&
-    forecast.data_source === "LIVE_WEB_OBSERVED";
+    (effectiveCountdown !== null && effectiveCountdown !== undefined && effectiveCountdown <= 4);
+  const isLiveConnected = liveFeedStatus === "CONNECTED_FRESH" || liveFeedStatus === "CONNECTED_IDLE";
+  const isSourceUnverified = liveFeedStatus === "SOURCE_NOT_VERIFIED";
+  const liveCount = verifiedObservationCount || forecast.sample_size_evaluated || obsStatus?.total_rounds_ingested || 0;
+  const hasHistoricalArchive = liveCount > 0 && forecast.data_source === "LIVE_WEB_OBSERVED";
   const isArchiveFallback = hasHistoricalArchive && !isLiveConnected && !isSourceUnverified;
   const isNoLiveData =
     !hasHistoricalArchive &&
-    (roundState?.source_connection_status === "NO_LIVE_DATA" ||
-      roundState?.data_freshness === "DISCONNECTED" ||
-      !roundState?.source_connection_status ||
-      roundState?.source_provenance === "AWAITING_LIVE_FEED" ||
-      forecast.data_source === "NO_LIVE_DATA");
-  const isFeedStale = diagnostics?.is_feed_stale || roundState?.data_freshness === "STALE";
+    (liveFeedStatus === "NO_LIVE_DATA" || forecast.data_source === "NO_LIVE_DATA");
+  const isFeedStale = liveFeedStatus === "STALE" || liveFeedStatus === "DISCONNECTED";
   const isInsufficientData = (isLiveConnected || isArchiveFallback) && liveCount < 10;
 
-  const displayCountdown = (roundState?.visible_countdown_seconds !== null && roundState?.visible_countdown_seconds !== undefined && !isNoLiveData)
-    ? roundState.visible_countdown_seconds
-    : null;
-  const decisionWindow = (roundState?.forecast_decision_window_secs !== null && roundState?.forecast_decision_window_secs !== undefined && !isNoLiveData)
-    ? roundState.forecast_decision_window_secs
-    : (displayCountdown !== null ? Math.max(0, displayCountdown - 4) : null);
+  const displayCountdown =
+    isLiveConnected && effectiveCountdown !== null && effectiveCountdown !== undefined && !isNoLiveData
+      ? effectiveCountdown
+      : null;
+  const decisionWindow =
+    displayCountdown !== null ? Math.max(0, displayCountdown - 4) : null;
 
   // Active top model
   const activeModel =
@@ -266,13 +234,13 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                 }`}
               >
                 {isLiveConnected
-                  ? "LIVE_WEB_OBSERVED"
+                  ? `LIVE (${liveFeedStatus})`
                   : isSourceUnverified
                   ? "SOURCE_NOT_VERIFIED"
                   : isArchiveFallback
                   ? "HISTORICAL_ARCHIVE"
                   : isFeedStale
-                  ? "STALE_DATA"
+                  ? liveFeedStatus
                   : roundState?.source_provenance === "MANUALLY_IMPORTED" || roundState?.source_provenance === "MANUAL_VERIFIED"
                   ? "MANUALLY_IMPORTED"
                   : "NO_LIVE_DATA"}
@@ -280,9 +248,9 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             </div>
             <span className="text-[10px] text-slate-500 block truncate">
               {isLiveConnected
-                ? "1xbet-live-bridge (#101345)"
+                ? `1xbet-live-bridge (${observationAgeSecs ?? 0}s ago)`
                 : isArchiveFallback
-                ? `Feed paused • ${liveCount} verified stored`
+                ? `Feed paused • ${liveCount} verified • Synced ${lastDataSyncTs ? new Date(lastDataSyncTs).toLocaleTimeString() : "--"}`
                 : roundState?.source_id || "Awaiting Live Observer"}
             </span>
           </div>
@@ -320,10 +288,10 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             </span>
             <div className="flex items-baseline space-x-2">
               <span className="text-base font-bold">
-                {displayCountdown !== null ? `${displayCountdown}s` : "IDLE"}
+                {displayCountdown !== null ? `${displayCountdown}s` : "UNKNOWN"}
               </span>
               <span className="text-[10px] text-slate-400 font-normal">
-                {displayCountdown !== null ? "(Cutoff: T-4s)" : "(No Live Stream)"}
+                {displayCountdown !== null ? "(Cutoff: T-4s)" : "(Unverified Timer)"}
               </span>
             </div>
             <span className="text-[10px] text-slate-500 block">
@@ -431,11 +399,45 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                 : "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
             }`}>
               <Clock className="w-3.5 h-3.5" />
-              <span>{displayCountdown !== null ? `${displayCountdown}s` : "IDLE"}</span>
-              <span className="text-[10px] opacity-75">{isNoLiveData ? "NO LIVE STREAM" : isLocked ? "LOCKED" : "OPEN"}</span>
+              <span>{displayCountdown !== null ? `${displayCountdown}s` : "UNKNOWN"}</span>
+              <span className="text-[10px] opacity-75">{isNoLiveData ? "NO LIVE STREAM" : isLocked ? "LOCKED" : displayCountdown !== null ? "OPEN" : "UNVERIFIED TIMER"}</span>
             </span>
           </div>
         </div>
+
+        {/* Previous vs Current Prediction & Outcome Transition Card (Section 7) */}
+        {forecast.previous_prediction_diff && !isNoLiveData && (
+          <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs font-mono">
+            <div>
+              <span className="text-[10px] text-slate-500 uppercase block">Previous Forecast (#{forecast.previous_prediction_diff.previous_round_id.slice(-4)})</span>
+              <span className="font-bold text-slate-200">
+                {forecast.previous_prediction_diff.previous_predicted_color} ({(forecast.previous_prediction_diff.previous_predicted_prob * 100).toFixed(2)}%)
+                {forecast.previous_prediction_diff.previous_predicted_digit !== null && forecast.previous_prediction_diff.previous_predicted_digit !== undefined
+                  ? ` • D${forecast.previous_prediction_diff.previous_predicted_digit}`
+                  : ""}
+              </span>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-500 uppercase block">Actual Settled Outcome</span>
+              <span className={`font-bold ${forecast.previous_prediction_diff.previous_outcome === "CORRECT" ? "text-emerald-400" : "text-rose-400"}`}>
+                D{forecast.previous_prediction_diff.actual_digit} ({forecast.previous_prediction_diff.actual_color}) • {forecast.previous_prediction_diff.previous_outcome}
+              </span>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-500 uppercase block">Recalculated Next Target (#{forecast.previous_prediction_diff.current_target_round_id.slice(-4)})</span>
+              <span className="font-bold text-cyan-300">
+                {forecast.previous_prediction_diff.current_predicted_color} ({(forecast.previous_prediction_diff.current_predicted_prob * 100).toFixed(2)}%) • D{forecast.previous_prediction_diff.current_predicted_digit}
+              </span>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-500 uppercase block">Probability Update Shift (N={liveCount})</span>
+              <span className={`font-bold ${forecast.previous_prediction_diff.probability_delta >= 0 ? "text-emerald-400" : "text-amber-400"}`}>
+                {forecast.previous_prediction_diff.probability_delta >= 0 ? "+" : ""}
+                {(forecast.previous_prediction_diff.probability_delta * 100).toFixed(2)}% • {forecast.data_snapshot_version || `SNAP_V${liveCount}`}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Low Walk-Forward Skill / Early Calibration Disclosure */}
         {(isModelDegraded || isInsufficientData) && !isNoLiveData && (

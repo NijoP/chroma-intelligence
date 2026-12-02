@@ -42,12 +42,17 @@ pub async fn get_rounds_handler(
     State(state): State<AppState>,
     Query(query): Query<RoundsQuery>,
 ) -> impl IntoResponse {
-    let limit = query.limit.unwrap_or(100).min(500);
+    let limit = query.limit.unwrap_or(500).min(5000);
     let offset = query.offset.unwrap_or(0);
     let asc = query.asc.unwrap_or(false);
+    let total_count = state.db.get_total_rounds_count().unwrap_or(0);
 
     match state.db.get_rounds(limit, offset, asc) {
-        Ok(rounds) => (StatusCode::OK, Json(json!({ "rounds": rounds }))).into_response(),
+        Ok(rounds) => (
+            StatusCode::OK,
+            Json(json!({ "rounds": rounds, "total_count": total_count })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -725,19 +730,20 @@ pub async fn get_next_colour_forecast_handler(State(state): State<AppState>) -> 
     let seconds_remaining = r_state.visible_countdown_seconds;
     let phase = r_state.game_phase.clone();
 
-    let forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
+    let mut forecast = crate::intelligence_orchestrator::IntelligenceOrchestrator::generate_next_colour_forecast(
         &state.db,
         Some(&target_round_id),
         seconds_remaining,
         &phase,
     );
+    forecast.state_sequence_number = r_state.sequence_number;
 
     (StatusCode::OK, Json(forecast)).into_response()
 }
 
 // GET /api/models/advanced
 pub async fn get_advanced_models_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let (rounds, _source) = match state.db.get_research_rounds(500) {
+    let (rounds, _source) = match state.db.get_research_rounds(100_000) {
         Ok(r) => r,
         Err(e) => {
             return (
@@ -768,10 +774,7 @@ pub async fn get_advanced_models_handler(State(state): State<AppState>) -> impl 
 // GET /api/observation/status
 pub async fn get_observation_status_handler(State(state): State<AppState>) -> impl IntoResponse {
     let (rounds, data_source) = state.db.get_research_rounds(1).unwrap_or_default();
-    let total_count = match state.db.get_research_rounds(1000) {
-        Ok((r, _)) => r.len(),
-        Err(_) => 0,
-    };
+    let total_count = state.db.get_total_rounds_count().unwrap_or(0);
 
     let last_round = rounds.last();
     let r_state = state.round_state.get_state();
@@ -928,7 +931,15 @@ pub async fn browser_sync_handler(
 pub async fn get_round_state_handler(
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    let r_state = state.round_state.get_state();
+    let mut r_state = state.round_state.get_state();
+    if let Ok(total) = state.db.get_total_rounds_count() {
+        r_state.verified_observation_count = total;
+        let max_id = r_state
+            .latest_settled_round_id
+            .as_deref()
+            .unwrap_or("0");
+        r_state.data_snapshot_version = format!("SNAP_V{}_{}", total, max_id);
+    }
     (StatusCode::OK, Json(r_state)).into_response()
 }
 
@@ -989,9 +1000,11 @@ pub async fn get_diagnostics_handler(
     let latest_snap = state.db.get_latest_prediction_snapshot().unwrap_or(None);
 
     let has_observation = r_state.observation_timestamp > 0;
-    let is_feed_stale = has_observation
-        && (now - r_state.observation_timestamp) > 60_000
-        && r_state.source_provenance != "SIMULATED_TEST";
+    let is_feed_stale = (has_observation
+        && (now - r_state.observation_timestamp) > 35_000
+        && r_state.source_provenance != "SIMULATED_TEST")
+        || r_state.live_feed_status == "STALE"
+        || r_state.data_freshness == "DISCONNECTED";
     let observation_age = if has_observation {
         ((now - r_state.observation_timestamp).max(0) as f64) / 1000.0
     } else {

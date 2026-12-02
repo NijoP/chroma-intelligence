@@ -260,9 +260,9 @@ impl Database {
                     server_seed_hash, server_seed, client_seed, created_at
              FROM rounds
              WHERE data_partition = 'LIVE_WEB_OBSERVED'
-             ORDER BY round_id {}
+             ORDER BY observation_ts {order}, CAST(round_id AS INTEGER) {order}, round_id {order}
              LIMIT ?1 OFFSET ?2",
-            order
+            order = order
         );
 
         let mut stmt = conn.prepare(&query)?;
@@ -308,10 +308,10 @@ impl Database {
                         server_seed_hash, server_seed, client_seed, created_at
                  FROM rounds
                  WHERE data_partition = 'LIVE_WEB_OBSERVED'
-                 ORDER BY round_id DESC
+                 ORDER BY observation_ts DESC, CAST(round_id AS INTEGER) DESC, round_id DESC
                  LIMIT ?1
              ) sub
-             ORDER BY round_id ASC",
+             ORDER BY observation_ts ASC, CAST(round_id AS INTEGER) ASC, round_id ASC",
         )?;
         let rows = stmt.query_map(params![limit as i64], |row| {
             Ok(Round {
@@ -434,7 +434,7 @@ impl Database {
                     server_seed_hash, server_seed, client_seed, created_at
              FROM rounds
              WHERE data_partition = 'LIVE_WEB_OBSERVED'
-             ORDER BY round_id ASC",
+             ORDER BY observation_ts ASC, CAST(round_id AS INTEGER) ASC, round_id ASC",
         )?;
 
         let rows = stmt.query_map([], |row| {
@@ -784,7 +784,7 @@ impl Database {
     pub fn get_latest_round_id(&self) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT round_id FROM rounds WHERE data_partition = 'LIVE_WEB_OBSERVED' ORDER BY round_id DESC LIMIT 1",
+            "SELECT round_id FROM rounds WHERE data_partition = 'LIVE_WEB_OBSERVED' ORDER BY observation_ts DESC, CAST(round_id AS INTEGER) DESC, round_id DESC LIMIT 1",
         )?;
         let mut rows = stmt.query([])?;
         if let Some(row) = rows.next()? {
@@ -1024,6 +1024,16 @@ impl Database {
             params![actual_round_id, digit, color, outcome, brier, ll, diagnosis, now, digit_outcome, digit_brier, digit_ll, combined, snapshot_id],
         )?;
         Ok(updated > 0)
+    }
+
+    /// Supersede orphaned provisional PENDING snapshots that belong to skipped rounds older than `keep_round_id`.
+    pub fn supersede_other_pending_predictions(&self, active_target_round_id: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE prediction_snapshots SET status = 'SUPERSEDED' WHERE status = 'PENDING' AND target_round_id != ?1",
+            params![active_target_round_id],
+        )?;
+        Ok(updated)
     }
 
     // Section 8: ₹20 Colour + ₹10 Exact Digit Paper Research Position Simulator

@@ -14,14 +14,9 @@ import {
   CompatibleDigitCandidate,
   NextColourForecast,
   PaperPositionSplit,
-  PredictionSnapshot,
 } from "../types";
-import {
-  createPositionSplit,
-  fetchPositionSplits,
-  fetchPredictionSnapshots,
-  PositionSplitSummaryResponse,
-} from "../api";
+import { createPositionSplit } from "../api";
+import { useChromaData } from "../context/ChromaSyncContext";
 
 interface NextColourResearchPanelsProps {
   forecast: NextColourForecast;
@@ -34,32 +29,14 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
   authoritativeTargetRound,
   isArchiveFallback,
 }) => {
+  const { splitSummary, snapshots, refreshLedgerAndSplits } = useChromaData();
   const [seqWindow, setSeqWindow] = useState<20 | 50 | 100>(20);
-  const [splitSummary, setSplitSummary] = useState<PositionSplitSummaryResponse | null>(null);
-  const [snapshots, setSnapshots] = useState<PredictionSnapshot[]>([]);
   const [selectedDigit, setSelectedDigit] = useState<number>(forecast.leading_digit ?? 1);
   const [colourStake, setColourStake] = useState<number>(20);
   const [digitStake, setDigitStake] = useState<number>(10);
   const [startingBankroll, setStartingBankroll] = useState<number>(300);
   const [submittingSplit, setSubmittingSplit] = useState(false);
   const [splitFeedback, setSplitFeedback] = useState<string | null>(null);
-
-  const loadLedgerAndSplits = async () => {
-    try {
-      const [spData, snapData] = await Promise.all([
-        fetchPositionSplits().catch(() => null),
-        fetchPredictionSnapshots().catch(() => []),
-      ]);
-      if (spData) setSplitSummary(spData);
-      if (snapData) setSnapshots(snapData);
-    } catch (_) {}
-  };
-
-  useEffect(() => {
-    loadLedgerAndSplits();
-    const id = setInterval(loadLedgerAndSplits, 5000);
-    return () => clearInterval(id);
-  }, []);
 
   const compatList: CompatibleDigitCandidate[] = forecast.compatible_digits || [];
   const allDigits: CompatibleDigitCandidate[] = forecast.all_digits_detailed || [];
@@ -88,7 +65,7 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
         digit_prob_entry: cand ? cand.probability : forecast.leading_digit_prob ?? 0.1,
         model_version: forecast.selected_model_name || "Bayesian Dirichlet Shrinkage (alpha=5)",
       });
-      await loadLedgerAndSplits();
+      await refreshLedgerAndSplits();
       setSplitFeedback(
         `Logged paper split: ₹${colourStake} on ${col} + ₹${digitStake} on Digit ${cand ? cand.digit : selectedDigit} (#${authoritativeTargetRound})`
       );

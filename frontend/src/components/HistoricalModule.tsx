@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { updateRound } from "../api";
 import { Round } from "../types";
+import { useChromaData } from "../context/ChromaSyncContext";
 
 interface HistoricalProps {
   rounds: Round[];
@@ -19,6 +20,7 @@ interface HistoricalProps {
 }
 
 export const HistoricalModule: React.FC<HistoricalProps> = ({ rounds, onRoundUpdated }) => {
+  const { verifiedObservationCount } = useChromaData();
   const [searchTerm, setSearchTerm] = useState("");
   const [colorFilter, setColorFilter] = useState<string>("ALL");
   const [editingRound, setEditingRound] = useState<Round | null>(null);
@@ -94,7 +96,10 @@ export const HistoricalModule: React.FC<HistoricalProps> = ({ rounds, onRoundUpd
           />
         </div>
 
-        <div className="flex items-center space-x-2 w-full md:w-auto">
+        <div className="flex flex-wrap items-center space-x-2 w-full md:w-auto">
+          <span className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-400 font-semibold">
+            Verified Total: {verifiedObservationCount || rounds.length}
+          </span>
           <Filter className="w-4 h-4 text-slate-500" />
           <span className="text-xs font-mono text-slate-400">Color Filter:</span>
           {["ALL", "RED", "GREEN", "VIOLET"].map((c) => (

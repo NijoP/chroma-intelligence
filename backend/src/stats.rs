@@ -2117,6 +2117,11 @@ pub fn compute_next_colour_forecast(
 
     let snap_raw = format!("{}:{}:{:.4}:{:.4}:{}:{}", upcoming_round_id, now, prob_red, prob_green, leading_estimate, leading_digit);
     let immutable_snapshot_token = format!("snap_sha256_{}", &hex::encode(Sha256::digest(snap_raw.as_bytes()))[0..16]);
+    let max_observed_round_id = rounds
+        .last()
+        .map(|r| r.round_id.clone())
+        .unwrap_or_else(|| "0".to_string());
+    let data_snapshot_version = format!("SNAP_V{}_{}", total, max_observed_round_id);
 
     NextColourForecast {
         target_round_id: upcoming_round_id.to_string(),
@@ -2146,6 +2151,11 @@ pub fn compute_next_colour_forecast(
         digit_leaders: Some(digit_leaders),
         round_decision: None,
         self_improvement: None,
+        previous_prediction_diff: None,
+        verified_observation_count: total,
+        max_observed_round_id,
+        data_snapshot_version,
+        state_sequence_number: 0,
         research_intelligence_state: research_state,
         status_badge_color: badge_color,
         status_explanation,

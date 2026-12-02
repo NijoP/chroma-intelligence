@@ -1,41 +1,34 @@
 import React, { useState, useEffect } from "react";
 import { Brain, CheckCircle2, XCircle, AlertTriangle, RefreshCw, Filter, Layers, Database, History } from "lucide-react";
-import { ResearchMemoryEntry, PredictionSnapshot } from "../types";
-import { fetchResearchMemory, fetchPredictionSnapshots } from "../api";
+import { ResearchMemoryEntry } from "../types";
+import { useChromaData } from "../context/ChromaSyncContext";
 
 export const IntelligenceMemoryModule: React.FC = () => {
-  const [memories, setMemories] = useState<ResearchMemoryEntry[]>([]);
-  const [snapshots, setSnapshots] = useState<PredictionSnapshot[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { memories, snapshots, refreshLedgerAndSplits, initialLoading } = useChromaData();
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filterType, setFilterType] = useState<string>("ALL");
   const [selectedMemory, setSelectedMemory] = useState<ResearchMemoryEntry | null>(null);
 
+  useEffect(() => {
+    if (memories.length > 0 && !selectedMemory) {
+      setSelectedMemory(memories[0]);
+    }
+  }, [memories, selectedMemory]);
+
   const loadData = async () => {
-    setLoading(true);
+    setRefreshing(true);
     setError(null);
     try {
-      const [mems, snaps] = await Promise.all([
-        fetchResearchMemory(),
-        fetchPredictionSnapshots(),
-      ]);
-      setMemories(mems);
-      setSnapshots(snaps);
-      if (mems.length > 0 && !selectedMemory) {
-        setSelectedMemory(mems[0]);
-      }
+      await refreshLedgerAndSplits();
     } catch (err: any) {
       setError(err.message || "Failed to load intelligence memory");
     } finally {
-      setLoading(false);
+      setRefreshing(false);
     }
   };
 
-  useEffect(() => {
-    loadData();
-    const interval = setInterval(loadData, 5000);
-    return () => clearInterval(interval);
-  }, []);
+  const loading = initialLoading || refreshing;
 
   const filteredMemories = memories.filter((m) => {
     if (filterType === "ALL") return true;
