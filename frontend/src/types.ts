@@ -665,6 +665,7 @@ export interface NextColourForecast {
   sustained_performance?: SustainedPerformanceMonitor | null;
   hypothesis_tests?: GameHypothesisTest[];
   game_mechanics?: GameMechanicsIntelligence | null;
+  digit_relationships?: DigitRelationshipIntelligence | null;
   last_processed_round_id?: string;
   verified_observation_count?: number;
   max_observed_round_id?: string;
@@ -1047,6 +1048,46 @@ export interface GameMechanicsIntelligence {
   ev_favoured_colour: string;
   rng_independence_verdict: string;
   behavioural_guardrails: string[];
+}
+
+export interface BmaModelWeight {
+  model_id: string;
+  model_name: string;
+  weight: number;
+  oos_brier: number;
+  oos_log_loss: number;
+}
+
+export interface DigitTransitionRow {
+  prev_digit: number;
+  probs: number[];
+  counts: number[];
+  total_from_prev: number;
+}
+
+export interface SequencePatternItem {
+  sequence: string;
+  count: number;
+  expected: number;
+  ratio: number;
+}
+
+export interface DigitRelationshipIntelligence {
+  digit_entropy_bits: number;
+  max_entropy_bits: number;
+  mutual_information_lag1_bits: number;
+  digit_autocorrelation_lag1: number;
+  parity_autocorrelation_lag1: number;
+  change_point_z: number;
+  regime_shift_detected: boolean;
+  bma_weights: BmaModelWeight[];
+  transition_matrix: DigitTransitionRow[];
+  top_pairs: SequencePatternItem[];
+  top_triplets: SequencePatternItem[];
+  red_conditional_digits: CompatibleDigitCandidate[];
+  green_conditional_digits: CompatibleDigitCandidate[];
+  top5_digits: DigitProb[];
+  signal_confidence_label: string;
 }
 
 export interface GameHypothesisTest {

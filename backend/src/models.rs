@@ -887,6 +887,8 @@ pub struct NextColourForecast {
     pub hypothesis_tests: Vec<GameHypothesisTest>,
     #[serde(default)]
     pub game_mechanics: Option<GameMechanicsIntelligence>,
+    #[serde(default)]
+    pub digit_relationships: Option<DigitRelationshipIntelligence>,
     pub last_processed_round_id: String,
     pub verified_observation_count: usize,
     pub max_observed_round_id: String,
@@ -1486,6 +1488,50 @@ pub struct GameMechanicsIntelligence {
     pub ev_favoured_colour: String,
     pub rng_independence_verdict: String,
     pub behavioural_guardrails: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BmaModelWeight {
+    pub model_id: String,
+    pub model_name: String,
+    pub weight: f64,
+    pub oos_brier: f64,
+    pub oos_log_loss: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DigitTransitionRow {
+    pub prev_digit: i32,
+    pub probs: Vec<f64>,
+    pub counts: Vec<usize>,
+    pub total_from_prev: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SequencePatternItem {
+    pub sequence: String,
+    pub count: usize,
+    pub expected: f64,
+    pub ratio: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DigitRelationshipIntelligence {
+    pub digit_entropy_bits: f64,
+    pub max_entropy_bits: f64,
+    pub mutual_information_lag1_bits: f64,
+    pub digit_autocorrelation_lag1: f64,
+    pub parity_autocorrelation_lag1: f64,
+    pub change_point_z: f64,
+    pub regime_shift_detected: bool,
+    pub bma_weights: Vec<BmaModelWeight>,
+    pub transition_matrix: Vec<DigitTransitionRow>,
+    pub top_pairs: Vec<SequencePatternItem>,
+    pub top_triplets: Vec<SequencePatternItem>,
+    pub red_conditional_digits: Vec<CompatibleDigitCandidate>,
+    pub green_conditional_digits: Vec<CompatibleDigitCandidate>,
+    pub top5_digits: Vec<DigitProb>,
+    pub signal_confidence_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

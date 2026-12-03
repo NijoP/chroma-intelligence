@@ -1281,7 +1281,8 @@ async fn adv_15_paper_simulator_lifecycle_and_digit_coherence() {
     assert!((cond_sum - 1.0).abs() < 1e-4);
 
     assert!(fc1["selected_digit_model_name"].as_str().is_some());
-    assert_eq!(fc1["digit_model_comparison"].as_array().unwrap().len(), 5);
+    assert!(fc1["digit_model_comparison"].as_array().unwrap().len() >= 5);
+    assert!(fc1["digit_relationships"].is_object());
     assert!(fc1["losing_streak_report"].is_object());
 
     // 4. Verify latest pending position is reserved at ₹20 + ₹10 = ₹30

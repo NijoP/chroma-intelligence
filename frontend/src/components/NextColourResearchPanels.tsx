@@ -1413,6 +1413,154 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
           </div>
         </div>
       )}
+
+      {/* ========================================================= */}
+      {/* L. DIGIT-FIRST BMA, CONDITIONAL DISTRIBUTIONS & 10x10 MATRIX */}
+      {/* ========================================================= */}
+      {forecast.digit_relationships && (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-5 font-mono">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="flex items-center space-x-2">
+              <GitBranch className="w-5 h-5 text-emerald-400" />
+              <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+                DIGIT-FIRST BMA INTELLIGENCE &amp; 10×10 TRANSITION MATRIX
+              </h3>
+            </div>
+            <span className="px-2.5 py-1 rounded text-[11px] font-bold border bg-amber-950/60 text-amber-300 border-amber-800">
+              {forecast.digit_relationships.signal_confidence_label}
+            </span>
+          </div>
+
+          {/* Information-Theoretic & Regime Metrics */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div className="bg-slate-950/70 border border-slate-800 rounded p-2.5">
+              <div className="text-[10px] text-slate-500">SHANNON ENTROPY H(D)</div>
+              <div className="text-slate-100 font-bold">
+                {forecast.digit_relationships.digit_entropy_bits.toFixed(4)} / {forecast.digit_relationships.max_entropy_bits.toFixed(4)} bits
+              </div>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded p-2.5">
+              <div className="text-[10px] text-slate-500">MUTUAL INFO I(D_t; D_t-1)</div>
+              <div className="text-cyan-300 font-bold">
+                {forecast.digit_relationships.mutual_information_lag1_bits.toFixed(5)} bits
+              </div>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded p-2.5">
+              <div className="text-[10px] text-slate-500">LAG-1 ACF (DIGIT / PARITY)</div>
+              <div className="text-slate-100 font-bold">
+                {forecast.digit_relationships.digit_autocorrelation_lag1.toFixed(4)} / {forecast.digit_relationships.parity_autocorrelation_lag1.toFixed(4)}
+              </div>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded p-2.5">
+              <div className="text-[10px] text-slate-500">CHANGE-POINT Z (LAST 30)</div>
+              <div className={`font-bold ${forecast.digit_relationships.regime_shift_detected ? "text-amber-300" : "text-emerald-400"}`}>
+                {forecast.digit_relationships.change_point_z.toFixed(3)} ({forecast.digit_relationships.regime_shift_detected ? "SHIFT" : "STABLE"})
+              </div>
+            </div>
+          </div>
+
+          {/* Top 5 Digit Candidates */}
+          <div className="space-y-2">
+            <div className="text-[11px] font-bold text-slate-400 uppercase">Top 5 Next-Digit Candidates</div>
+            <div className="grid grid-cols-5 gap-2 text-xs">
+              {forecast.digit_relationships.top5_digits.map((d, idx) => (
+                <div key={d.digit} className="bg-slate-950/70 border border-slate-800 rounded p-2 text-center">
+                  <div className="text-[10px] text-slate-500">#{idx + 1}</div>
+                  <div className={`text-sm font-bold ${d.digit % 2 === 0 ? "text-red-400" : "text-emerald-400"}`}>
+                    D{d.digit}
+                  </div>
+                  <div className="text-slate-200">{(d.probability * 100).toFixed(2)}%</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* RED vs GREEN Conditional Digit Distributions */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            <div className="bg-slate-950/70 border border-red-900/40 rounded p-3 space-y-2">
+              <div className="text-[11px] font-bold text-red-400 uppercase">P(Digit | RED) — Even Digits [0,2,4,6,8]</div>
+              <div className="space-y-1">
+                {forecast.digit_relationships.red_conditional_digits.map((c) => (
+                  <div key={c.digit} className="flex justify-between text-slate-300">
+                    <span>D{c.digit} {c.digit === 0 ? "(RED+VIOLET)" : ""}</span>
+                    <span>
+                      {(c.conditional_prob_given_color * 100).toFixed(2)}% cond ({(c.probability * 100).toFixed(2)}% abs)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="bg-slate-950/70 border border-emerald-900/40 rounded p-3 space-y-2">
+              <div className="text-[11px] font-bold text-emerald-400 uppercase">P(Digit | GREEN) — Odd Digits [1,3,5,7,9]</div>
+              <div className="space-y-1">
+                {forecast.digit_relationships.green_conditional_digits.map((c) => (
+                  <div key={c.digit} className="flex justify-between text-slate-300">
+                    <span>D{c.digit} {c.digit === 5 ? "(GREEN+VIOLET)" : ""}</span>
+                    <span>
+                      {(c.conditional_prob_given_color * 100).toFixed(2)}% cond ({(c.probability * 100).toFixed(2)}% abs)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* 10x10 Digit Transition Matrix */}
+          <div className="space-y-2">
+            <div className="text-[11px] font-bold text-slate-400 uppercase">
+              10×10 Digit Transition Probability Matrix P(Next | Prev) (%)
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-center text-[10px] border-collapse">
+                <thead className="text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="py-1 px-1.5 text-left">Prev \ Next</th>
+                    {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (
+                      <th key={d} className="py-1 px-1.5">D{d}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                  {forecast.digit_relationships.transition_matrix.map((row) => (
+                    <tr key={row.prev_digit}>
+                      <td className="py-1 px-1.5 text-left font-bold text-slate-200">
+                        D{row.prev_digit} ({row.total_from_prev})
+                      </td>
+                      {row.probs.map((p, idx) => (
+                        <td key={idx} className={`py-1 px-1.5 ${p >= 0.13 ? "text-cyan-300 font-bold" : "text-slate-400"}`}>
+                          {(p * 100).toFixed(1)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Top Pairs, Triplets & BMA Weights */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-[11px]">
+            <div className="bg-slate-950/70 border border-slate-800 rounded p-3 space-y-1.5">
+              <div className="font-bold text-slate-300 uppercase">BMA Posterior Weights (8 Digit Models)</div>
+              {forecast.digit_relationships.bma_weights.map((bw) => (
+                <div key={bw.model_id} className="flex justify-between text-slate-400">
+                  <span className="truncate pr-2">{bw.model_name}</span>
+                  <span className="text-cyan-300 font-bold">{(bw.weight * 100).toFixed(1)}% (LL {bw.oos_log_loss.toFixed(4)})</span>
+                </div>
+              ))}
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded p-3 space-y-1.5">
+              <div className="font-bold text-slate-300 uppercase">Top Digit Pairs &amp; Triplets vs Expected</div>
+              <div className="text-slate-400">
+                Pairs: {forecast.digit_relationships.top_pairs.map((p) => `${p.sequence}(${p.count}/${p.expected.toFixed(1)})`).join(", ")}
+              </div>
+              <div className="text-slate-400">
+                Triplets: {forecast.digit_relationships.top_triplets.map((t) => `${t.sequence}(${t.count}/${t.expected.toFixed(2)})`).join(", ")}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

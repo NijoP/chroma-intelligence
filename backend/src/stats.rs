@@ -2366,6 +2366,7 @@ struct AdaptiveDigitBundle {
     probs: [f64; 10],
     selected_model_name: String,
     comparisons: Vec<DigitModelComparison>,
+    bma_weights: Vec<crate::models::BmaModelWeight>,
 }
 
 fn eval_digit_estimator_probs(digits: &[usize], code: &str) -> [f64; 10] {
@@ -2374,6 +2375,7 @@ fn eval_digit_estimator_probs(digits: &[usize], code: &str) -> [f64; 10] {
         return [0.10f64; 10];
     }
     match code {
+        "DIGIT_UNIFORM" => [0.10f64; 10],
         "DIGIT_CUM_15" => {
             let mut cnt = [0usize; 10];
             for &d in digits { cnt[d] += 1; }
@@ -2386,9 +2388,18 @@ fn eval_digit_estimator_probs(digits: &[usize], code: &str) -> [f64; 10] {
             let sub = &digits[n.saturating_sub(20)..];
             let mut cnt = [0usize; 10];
             for &d in sub { cnt[d] += 1; }
-            let denom = sub.len() as f64 + 10.0;
+            let denom = sub.len() as f64 + 15.0;
             let mut out = [0.10f64; 10];
-            for d in 0..10 { out[d] = (cnt[d] as f64 + 1.0) / denom; }
+            for d in 0..10 { out[d] = (cnt[d] as f64 + 1.5) / denom; }
+            out
+        }
+        "DIGIT_ROLLING_50" => {
+            let sub = &digits[n.saturating_sub(50)..];
+            let mut cnt = [0usize; 10];
+            for &d in sub { cnt[d] += 1; }
+            let denom = sub.len() as f64 + 40.0;
+            let mut out = [0.10f64; 10];
+            for d in 0..10 { out[d] = (cnt[d] as f64 + 4.0) / denom; }
             out
         }
         "DIGIT_ROLLING_100" => {
@@ -2400,14 +2411,15 @@ fn eval_digit_estimator_probs(digits: &[usize], code: &str) -> [f64; 10] {
             for d in 0..10 { out[d] = (cnt[d] as f64 + 15.0) / denom; }
             out
         }
-        "DIGIT_EWMA_095" => {
-            let mut w = [1.0f64; 10];
-            let mut tot = 10.0f64;
+        "DIGIT_EWMA_090" | "DIGIT_EWMA_095" => {
+            let decay = if code == "DIGIT_EWMA_090" { 0.90 } else { 0.95 };
+            let mut w = [1.5f64; 10];
+            let mut tot = 15.0f64;
             let mut cur = 1.0f64;
             for &d in digits.iter().rev() {
                 w[d] += cur;
                 tot += cur;
-                cur *= 0.95;
+                cur *= decay;
             }
             let mut out = [0.10f64; 10];
             for d in 0..10 { out[d] = w[d] / tot; }
@@ -2428,12 +2440,35 @@ fn eval_digit_estimator_probs(digits: &[usize], code: &str) -> [f64; 10] {
             for d in 0..10 { out[d] = (cnt[d] as f64 + 2.0) / denom; }
             out
         }
+        "DIGIT_MARKOV_2_BACKOFF" => {
+            if n < 3 {
+                return eval_digit_estimator_probs(digits, "DIGIT_MARKOV_1");
+            }
+            let p2 = digits[n - 2];
+            let p1 = digits[n - 1];
+            let mut cnt2 = [0usize; 10];
+            let mut tot2 = 0usize;
+            for i in 2..n {
+                if digits[i - 2] == p2 && digits[i - 1] == p1 {
+                    cnt2[digits[i]] += 1;
+                    tot2 += 1;
+                }
+            }
+            let m1 = eval_digit_estimator_probs(digits, "DIGIT_MARKOV_1");
+            let lambda2 = tot2 as f64 / (tot2 as f64 + 10.0);
+            let mut out = [0.10f64; 10];
+            for d in 0..10 {
+                let p_m2 = if tot2 > 0 { (cnt2[d] as f64 + 1.0) / (tot2 as f64 + 10.0) } else { 0.10 };
+                out[d] = lambda2 * p_m2 + (1.0 - lambda2) * m1[d];
+            }
+            out
+        }
         _ => [0.10f64; 10],
     }
 }
 
-/// Evaluates 5 causal 10-digit models via walk-forward multiclass Brier, selects the strongest OOS
-/// estimator, and rescales Even/Odd parity groups coherently to match target_red & target_green.
+/// Evaluates 8 causal 10-digit models via walk-forward multiclass Brier & log-loss,
+/// combines them via Bayesian Model Averaging (BMA), and rescales coherently.
 fn compute_adaptive_digit_bundle(rounds: &[Round], target_red: f64, target_green: f64) -> AdaptiveDigitBundle {
     let digits: Vec<usize> = rounds
         .iter()
@@ -2444,23 +2479,32 @@ fn compute_adaptive_digit_bundle(rounds: &[Round], target_red: f64, target_green
     let oos_cnt = n.saturating_sub(warmup);
 
     let specs = [
-        ("DIGIT_CUM_15", "Cumulative Dirichlet (alpha=15)"),
+        ("DIGIT_EWMA_090", "Fast EWMA Digits (λ=0.90)"),
         ("DIGIT_ROLLING_20", "Rolling Window (Last 20 Digits)"),
+        ("DIGIT_ROLLING_50", "Rolling Window (Last 50 Digits)"),
         ("DIGIT_ROLLING_100", "Rolling Window (Last 100 Digits, alpha=15)"),
-        ("DIGIT_EWMA_095", "Exponentially Weighted Digits (λ=0.95)"),
+        ("DIGIT_CUM_15", "Cumulative Dirichlet (alpha=15)"),
         ("DIGIT_MARKOV_1", "1st-Order Digit Markov"),
+        ("DIGIT_MARKOV_2_BACKOFF", "2nd-Order Backoff Digit Markov"),
+        ("DIGIT_UNIFORM", "Uniform 10% Baseline"),
     ];
     let m_cnt = specs.len();
     let mut brier_sums = vec![0.0f64; m_cnt];
     let mut ll_sums = vec![0.0f64; m_cnt];
+    let mut recent50_ll_sums = vec![0.0f64; m_cnt];
+    let mut recent50_cnt = 0usize;
     let mut top1_hits = vec![0usize; m_cnt];
     let mut top3_hits = vec![0usize; m_cnt];
     let mut diffs: Vec<Vec<f64>> = vec![Vec::new(); m_cnt];
 
     if n > warmup {
+        let recent_start = n.saturating_sub(50).max(warmup);
         for t in warmup..n {
             let hist = &digits[0..t];
             let true_d = digits[t];
+            if t >= recent_start {
+                recent50_cnt += 1;
+            }
             for j in 0..m_cnt {
                 let p_d = eval_digit_estimator_probs(hist, specs[j].0);
                 let mut rank: Vec<usize> = (0..10).collect();
@@ -2468,33 +2512,51 @@ fn compute_adaptive_digit_bundle(rounds: &[Round], target_red: f64, target_green
                 if rank[0] == true_d { top1_hits[j] += 1; }
                 if rank[..3].contains(&true_d) { top3_hits[j] += 1; }
                 let bs: f64 = (0..10).map(|d| (p_d[d] - if d == true_d { 1.0 } else { 0.0 }).powi(2)).sum();
+                let ll = -(p_d[true_d].max(1e-6)).ln();
                 brier_sums[j] += bs;
                 diffs[j].push(0.90 - bs);
-                ll_sums[j] += -(p_d[true_d].max(1e-6)).ln();
+                ll_sums[j] += ll;
+                if t >= recent_start {
+                    recent50_ll_sums[j] += ll;
+                }
             }
         }
     }
 
-    let sel_idx = if oos_cnt >= 5 {
-        (0..m_cnt)
-            .min_by(|&a, &b| {
-                let ba = brier_sums[a] / oos_cnt as f64;
-                let bb = brier_sums[b] / oos_cnt as f64;
-                ba.partial_cmp(&bb)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| (ll_sums[a] / oos_cnt as f64).partial_cmp(&(ll_sums[b] / oos_cnt as f64)).unwrap_or(std::cmp::Ordering::Equal))
-            })
-            .unwrap_or(3)
-    } else {
-        3 // EWMA default until 5 OOS samples
-    };
+    // Compute BMA posterior weights across models using OOS log-loss
+    let mut raw_scores = vec![10.0f64.ln(); m_cnt];
+    for j in 0..m_cnt {
+        let full_ll = if oos_cnt > 0 { ll_sums[j] / oos_cnt as f64 } else { 10.0f64.ln() };
+        let rec_ll = if recent50_cnt > 0 { recent50_ll_sums[j] / recent50_cnt as f64 } else { full_ll };
+        raw_scores[j] = 0.60 * rec_ll + 0.40 * full_ll;
+    }
+    let min_score = raw_scores.iter().cloned().fold(f64::INFINITY, f64::min);
+    let mut bma_w = vec![0.0f64; m_cnt];
+    let mut w_sum = 0.0f64;
+    for j in 0..m_cnt {
+        let mut w = (-8.0 * (raw_scores[j] - min_score).max(0.0)).exp();
+        // Ensure fast-adapting sequence/EWMA estimators retain a small exploration floor
+        if specs[j].0 == "DIGIT_EWMA_090" || specs[j].0 == "DIGIT_MARKOV_1" {
+            w = w.max(0.15);
+        }
+        bma_w[j] = w;
+        w_sum += w;
+    }
+    for j in 0..m_cnt {
+        bma_w[j] /= w_sum.max(1e-9);
+    }
+
+    let sel_idx = (0..m_cnt)
+        .max_by(|&a, &b| bma_w[a].partial_cmp(&bma_w[b]).unwrap_or(std::cmp::Ordering::Equal))
+        .unwrap_or(0);
 
     let mut comparisons = Vec::with_capacity(m_cnt);
-    let mut winning_raw = [0.10f64; 10];
+    let mut bma_weights = Vec::with_capacity(m_cnt);
+    let mut bma_raw = [0.0f64; 10];
     for j in 0..m_cnt {
         let cur_p = eval_digit_estimator_probs(&digits, specs[j].0);
-        if j == sel_idx {
-            winning_raw = cur_p;
+        for d in 0..10 {
+            bma_raw[d] += bma_w[j] * cur_p[d];
         }
         let top_d = (0..10)
             .max_by(|&a, &b| cur_p[a].partial_cmp(&cur_p[b]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.cmp(&a)))
@@ -2516,23 +2578,31 @@ fn compute_adaptive_digit_bundle(rounds: &[Round], target_red: f64, target_green
             dm_p_value: paired_loss_dm_p_value(&diffs[j]),
             is_selected: j == sel_idx,
         });
+        bma_weights.push(crate::models::BmaModelWeight {
+            model_id: specs[j].0.to_string(),
+            model_name: specs[j].1.to_string(),
+            weight: bma_w[j],
+            oos_brier: avg_b,
+            oos_log_loss: avg_ll,
+        });
     }
 
     // Rescale Even/Odd parity weights so Even sums to target_red & Odd sums to target_green
-    let even_sum: f64 = [0usize, 2, 4, 6, 8].iter().map(|&d| winning_raw[d]).sum::<f64>().max(1e-9);
-    let odd_sum: f64 = [1usize, 3, 5, 7, 9].iter().map(|&d| winning_raw[d]).sum::<f64>().max(1e-9);
+    let even_sum: f64 = [0usize, 2, 4, 6, 8].iter().map(|&d| bma_raw[d]).sum::<f64>().max(1e-9);
+    let odd_sum: f64 = [1usize, 3, 5, 7, 9].iter().map(|&d| bma_raw[d]).sum::<f64>().max(1e-9);
     let mut probs = [0.10f64; 10];
     for &d in &[0usize, 2, 4, 6, 8] {
-        probs[d] = target_red * (winning_raw[d] / even_sum);
+        probs[d] = target_red * (bma_raw[d] / even_sum);
     }
     for &d in &[1usize, 3, 5, 7, 9] {
-        probs[d] = target_green * (winning_raw[d] / odd_sum);
+        probs[d] = target_green * (bma_raw[d] / odd_sum);
     }
 
     AdaptiveDigitBundle {
         probs,
-        selected_model_name: specs[sel_idx].1.to_string(),
+        selected_model_name: format!("Digit-First BMA ({})", specs[sel_idx].1),
         comparisons,
+        bma_weights,
     }
 }
 
@@ -2715,6 +2785,214 @@ pub fn compute_sustained_performance_monitor(
         },
         prospective_dataset_count: c_n,
         prospective_min_target: 500,
+    }
+}
+
+pub fn compute_digit_relationship_intelligence(
+    rounds: &[Round],
+    digit_probabilities: &[DigitProb],
+    bma_weights: &[crate::models::BmaModelWeight],
+    colour_perf: &IndependentColourMetrics,
+) -> crate::models::DigitRelationshipIntelligence {
+    let digits: Vec<usize> = rounds
+        .iter()
+        .filter_map(|r| r.digit.filter(|d| (0..=9).contains(d)).map(|d| d as usize))
+        .collect();
+    let n = digits.len();
+
+    // 1. Shannon entropy H(D) on live predicted probabilities
+    let digit_entropy_bits: f64 = digit_probabilities
+        .iter()
+        .map(|d| {
+            let p = d.probability.max(1e-9);
+            -p * p.log2()
+        })
+        .sum();
+    let max_entropy_bits = 10.0f64.log2();
+
+    // 2. 10x10 Transition Matrix & Mutual Information I(D_t ; D_{t-1})
+    let mut trans_counts = [[0usize; 10]; 10];
+    let mut row_totals = [0usize; 10];
+    let mut col_totals = [0usize; 10];
+    let mut total_pairs = 0usize;
+    for i in 1..n {
+        let a = digits[i - 1];
+        let b = digits[i];
+        trans_counts[a][b] += 1;
+        row_totals[a] += 1;
+        col_totals[b] += 1;
+        total_pairs += 1;
+    }
+
+    let mut mi_bits = 0.0f64;
+    if total_pairs > 0 {
+        for a in 0..10 {
+            for b in 0..10 {
+                if trans_counts[a][b] > 0 {
+                    let p_ab = trans_counts[a][b] as f64 / total_pairs as f64;
+                    let p_a = row_totals[a] as f64 / total_pairs as f64;
+                    let p_b = col_totals[b] as f64 / total_pairs as f64;
+                    mi_bits += p_ab * (p_ab / (p_a * p_b).max(1e-12)).log2();
+                }
+            }
+        }
+    }
+
+    let transition_matrix: Vec<crate::models::DigitTransitionRow> = (0..10)
+        .map(|a| {
+            let tot = row_totals[a];
+            let probs = (0..10)
+                .map(|b| (trans_counts[a][b] as f64 + 1.0) / (tot as f64 + 10.0))
+                .collect();
+            crate::models::DigitTransitionRow {
+                prev_digit: a as i32,
+                probs,
+                counts: trans_counts[a].to_vec(),
+                total_from_prev: tot,
+            }
+        })
+        .collect();
+
+    // 3. Lag-1 digit & parity autocorrelation
+    let (digit_acf, parity_acf) = if n > 2 {
+        let df: Vec<f64> = digits.iter().map(|&d| d as f64).collect();
+        let pf: Vec<f64> = digits.iter().map(|&d| if d % 2 == 0 { 1.0 } else { 0.0 }).collect();
+        let corr = |v: &[f64]| -> f64 {
+            let m = v.iter().sum::<f64>() / v.len() as f64;
+            let var: f64 = v.iter().map(|x| (x - m).powi(2)).sum();
+            if var <= 1e-9 { return 0.0; }
+            let cov: f64 = (1..v.len()).map(|i| (v[i] - m) * (v[i - 1] - m)).sum();
+            cov / var
+        };
+        (corr(&df), corr(&pf))
+    } else {
+        (0.0, 0.0)
+    };
+
+    // 4. Change-point z-stat comparing recent 30 rounds vs earlier history
+    let change_point_z = if n >= 60 {
+        let rec = &digits[n - 30..];
+        let old = &digits[..n - 30];
+        let p_rec = rec.iter().filter(|&&d| d % 2 == 0).count() as f64 / 30.0;
+        let p_old = old.iter().filter(|&&d| d % 2 == 0).count() as f64 / old.len() as f64;
+        let se = (0.25 * (1.0 / 30.0 + 1.0 / old.len() as f64)).sqrt();
+        (p_rec - p_old) / se.max(1e-9)
+    } else {
+        0.0
+    };
+    let regime_shift_detected = change_point_z.abs() >= 1.96;
+
+    // 5. Top digit pairs & triplets
+    let mut pair_map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut trip_map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for i in 1..n {
+        *pair_map.entry(format!("{}{}", digits[i - 1], digits[i])).or_insert(0) += 1;
+        if i >= 2 {
+            *trip_map.entry(format!("{}{}{}", digits[i - 2], digits[i - 1], digits[i])).or_insert(0) += 1;
+        }
+    }
+    let exp_pair = if n > 1 { (n - 1) as f64 / 100.0 } else { 0.0 };
+    let exp_trip = if n > 2 { (n - 2) as f64 / 1000.0 } else { 0.0 };
+    let mut top_pairs: Vec<crate::models::SequencePatternItem> = pair_map
+        .into_iter()
+        .map(|(s, c)| crate::models::SequencePatternItem {
+            sequence: s,
+            count: c,
+            expected: exp_pair,
+            ratio: if exp_pair > 0.0 { c as f64 / exp_pair } else { 0.0 },
+        })
+        .collect();
+    top_pairs.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.sequence.cmp(&b.sequence)));
+    top_pairs.truncate(6);
+
+    let mut top_triplets: Vec<crate::models::SequencePatternItem> = trip_map
+        .into_iter()
+        .map(|(s, c)| crate::models::SequencePatternItem {
+            sequence: s,
+            count: c,
+            expected: exp_trip,
+            ratio: if exp_trip > 0.0 { c as f64 / exp_trip } else { 0.0 },
+        })
+        .collect();
+    top_triplets.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.sequence.cmp(&b.sequence)));
+    top_triplets.truncate(6);
+
+    // 6. RED-specific and GREEN-specific conditional digit distributions + Top 5 digits
+    let prev_d = digits.last().copied();
+    let recent_20 = &digits[n.saturating_sub(20)..];
+    let build_cond = |even: bool| -> Vec<CompatibleDigitCandidate> {
+        let group: Vec<&DigitProb> = digit_probabilities
+            .iter()
+            .filter(|d| (d.digit % 2 == 0) == even)
+            .collect();
+        let g_sum: f64 = group.iter().map(|d| d.probability).sum::<f64>().max(1e-9);
+        let mut out: Vec<CompatibleDigitCandidate> = group
+            .into_iter()
+            .map(|d| {
+                let du = d.digit as usize;
+                let r20_cnt = recent_20.iter().filter(|&&x| x == du).count();
+                let (t_cnt, t_prob) = if let Some(pd) = prev_d {
+                    let tot = row_totals[pd];
+                    (
+                        trans_counts[pd][du],
+                        (trans_counts[pd][du] as f64 + 1.0) / (tot as f64 + 10.0),
+                    )
+                } else {
+                    (0, 0.10)
+                };
+                CompatibleDigitCandidate {
+                    digit: d.digit,
+                    probability: d.probability,
+                    conditional_prob_given_color: d.probability / g_sum,
+                    historical_count: d.count_observed,
+                    historical_freq: if n > 0 { d.count_observed as f64 / n as f64 } else { 0.10 },
+                    recent_count_20: r20_cnt,
+                    recent_freq_20: if !recent_20.is_empty() { r20_cnt as f64 / recent_20.len() as f64 } else { 0.10 },
+                    transition_count_from_prev: t_cnt,
+                    transition_prob_from_prev: t_prob,
+                    rank: 0,
+                    ci_lower: d.ci_lower,
+                    ci_upper: d.ci_upper,
+                    has_violet: d.digit == 0 || d.digit == 5,
+                    selection_rationale: format!("BMA conditional {:.2}% within {}", (d.probability / g_sum) * 100.0, if even { "RED" } else { "GREEN" }),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.probability.partial_cmp(&a.probability).unwrap_or(std::cmp::Ordering::Equal));
+        for (idx, item) in out.iter_mut().enumerate() {
+            item.rank = idx + 1;
+        }
+        out
+    };
+
+    let mut top5_digits = digit_probabilities.to_vec();
+    top5_digits.sort_by(|a, b| b.probability.partial_cmp(&a.probability).unwrap_or(std::cmp::Ordering::Equal));
+    top5_digits.truncate(5);
+
+    let signal_confidence_label = if n < 30 {
+        "LOW CONFIDENCE (INSUFFICIENT SAMPLE)".to_string()
+    } else if colour_perf.brier_skill_score > 0.0 && colour_perf.dm_p_value < 0.05 {
+        "VALIDATED STATISTICAL EDGE".to_string()
+    } else {
+        "NO VERIFIED EDGE — LOW CONFIDENCE".to_string()
+    };
+
+    crate::models::DigitRelationshipIntelligence {
+        digit_entropy_bits,
+        max_entropy_bits,
+        mutual_information_lag1_bits: mi_bits,
+        digit_autocorrelation_lag1: digit_acf,
+        parity_autocorrelation_lag1: parity_acf,
+        change_point_z,
+        regime_shift_detected,
+        bma_weights: bma_weights.to_vec(),
+        transition_matrix,
+        top_pairs,
+        top_triplets,
+        red_conditional_digits: build_cond(true),
+        green_conditional_digits: build_cond(false),
+        top5_digits,
+        signal_confidence_label,
     }
 }
 
@@ -3375,6 +3653,12 @@ pub fn compute_next_colour_forecast(
     let digit_leaders = build_digit_role_leaders(rounds, &p_digits, leading_digit);
     let adaptive_summary = adaptive_bundle.summary;
     let game_mechanics = compute_game_mechanics_intelligence(&digit_probabilities, leading_digit_prob, rounds);
+    let digit_relationships = compute_digit_relationship_intelligence(
+        rounds,
+        &digit_probabilities,
+        &digit_bundle.bma_weights,
+        &colour_performance,
+    );
 
     let snap_raw = format!("{}:{}:{:.4}:{:.4}:{}:{}", upcoming_round_id, now, prob_red, prob_green, leading_estimate, leading_digit);
     let immutable_snapshot_token = format!("snap_sha256_{}", &hex::encode(Sha256::digest(snap_raw.as_bytes()))[0..16]);
@@ -3420,6 +3704,7 @@ pub fn compute_next_colour_forecast(
         sustained_performance: None,
         hypothesis_tests: compute_game_hypothesis_tests(rounds),
         game_mechanics: Some(game_mechanics),
+        digit_relationships: Some(digit_relationships),
         last_processed_round_id: max_observed_round_id.clone(),
         verified_observation_count: total,
         max_observed_round_id,
