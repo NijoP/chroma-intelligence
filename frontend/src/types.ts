@@ -664,6 +664,7 @@ export interface NextColourForecast {
   losing_streak_report?: LosingStreakReport | null;
   sustained_performance?: SustainedPerformanceMonitor | null;
   hypothesis_tests?: GameHypothesisTest[];
+  game_mechanics?: GameMechanicsIntelligence | null;
   last_processed_round_id?: string;
   verified_observation_count?: number;
   max_observed_round_id?: string;
@@ -1034,6 +1035,18 @@ export interface SustainedPerformanceMonitor {
   digit_benchmark: BenchmarkTargetStats;
   prospective_dataset_count: number;
   prospective_min_target: number;
+}
+
+export interface GameMechanicsIntelligence {
+  theoretical_house_edge_pct: number;
+  ev_red_gross: number;
+  ev_green_gross: number;
+  ev_leading_digit_gross: number;
+  violet_zero_prob: number;
+  violet_five_prob: number;
+  ev_favoured_colour: string;
+  rng_independence_verdict: string;
+  behavioural_guardrails: string[];
 }
 
 export interface GameHypothesisTest {

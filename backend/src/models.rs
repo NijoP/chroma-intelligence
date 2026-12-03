@@ -885,6 +885,8 @@ pub struct NextColourForecast {
     pub sustained_performance: Option<SustainedPerformanceMonitor>,
     #[serde(default)]
     pub hypothesis_tests: Vec<GameHypothesisTest>,
+    #[serde(default)]
+    pub game_mechanics: Option<GameMechanicsIntelligence>,
     pub last_processed_round_id: String,
     pub verified_observation_count: usize,
     pub max_observed_round_id: String,
@@ -1471,6 +1473,19 @@ pub struct SustainedPerformanceMonitor {
     pub digit_benchmark: BenchmarkTargetStats,
     pub prospective_dataset_count: usize,
     pub prospective_min_target: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameMechanicsIntelligence {
+    pub theoretical_house_edge_pct: f64,
+    pub ev_red_gross: f64,
+    pub ev_green_gross: f64,
+    pub ev_leading_digit_gross: f64,
+    pub violet_zero_prob: f64,
+    pub violet_five_prob: f64,
+    pub ev_favoured_colour: String,
+    pub rng_independence_verdict: String,
+    pub behavioural_guardrails: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
