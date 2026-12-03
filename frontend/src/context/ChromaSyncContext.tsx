@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
+  fetchAgentMonitorDashboard,
   fetchAdvancedModels,
   fetchAuditLog,
   fetchEvidence,
@@ -20,6 +21,7 @@ import {
 } from "../api";
 import {
   AdvancedOptimizationPayload,
+  AgentMonitorDashboard,
   AuditEntry,
   EvidenceCapture,
   GameRoundState,
@@ -77,6 +79,7 @@ export interface ChromaDataContextValue {
   memories: ResearchMemoryEntry[];
   splitSummary: PositionSplitSummaryResponse | null;
   paperSimDashboard: PaperSimDashboard | null;
+  agentMonitorDashboard: AgentMonitorDashboard | null;
   lastDataSyncTs: number;
   stateVersion: number;
   dataSnapshotVersion: string;
@@ -106,6 +109,7 @@ export const ChromaSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [memories, setMemories] = useState<ResearchMemoryEntry[]>([]);
   const [splitSummary, setSplitSummary] = useState<PositionSplitSummaryResponse | null>(null);
   const [paperSimDashboard, setPaperSimDashboard] = useState<PaperSimDashboard | null>(null);
+  const [agentMonitorDashboard, setAgentMonitorDashboard] = useState<AgentMonitorDashboard | null>(null);
   const [lastDataSyncTs, setLastDataSyncTs] = useState<number>(0);
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
 
@@ -145,13 +149,14 @@ export const ChromaSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const refreshLedgerAndSplits = useCallback(async () => {
     const gen = refreshGenRef.current;
     try {
-      const [spData, snapData, memData, betsData, latestSnapData, simData] = await Promise.all([
+      const [spData, snapData, memData, betsData, latestSnapData, simData, agentData] = await Promise.all([
         fetchPositionSplits().catch(() => null),
         fetchPredictionSnapshots().catch(() => null),
         fetchResearchMemory().catch(() => null),
         fetchPaperBets().catch(() => null),
         fetchLatestPrediction().catch(() => null),
         fetchPaperSimulator().catch(() => null),
+        fetchAgentMonitorDashboard().catch(() => null),
       ]);
       if (gen !== refreshGenRef.current) return;
       if (spData) setSplitSummary(spData);
@@ -160,6 +165,7 @@ export const ChromaSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (betsData) setPaperBets(betsData);
       if (latestSnapData) setLatestSnapshot(latestSnapData);
       if (simData) setPaperSimDashboard(simData);
+      if (agentData) setAgentMonitorDashboard(agentData);
       setLastDataSyncTs(Date.now());
     } catch (err) {
       console.error("Failed refreshing ledger/splits:", err);
@@ -245,6 +251,7 @@ export const ChromaSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         if (memData) setMemories(memData);
         if (spData) setSplitSummary(spData);
         if (simData) setPaperSimDashboard(simData);
+        fetchAgentMonitorDashboard().then((a) => setAgentMonitorDashboard(a)).catch(() => {});
 
         const maxObsId = rStateData?.latest_settled_round_id || roundsPayload.rounds[0]?.round_id || "0";
         lastVersionKeyRef.current = `${authoritativeCount}:${maxObsId}:${rStateData?.current_round_id ?? ""}`;
@@ -472,6 +479,7 @@ export const ChromaSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       memories,
       splitSummary,
       paperSimDashboard,
+      agentMonitorDashboard,
       lastDataSyncTs,
       stateVersion: roundState?.sequence_number ?? 0,
       dataSnapshotVersion:
@@ -499,6 +507,7 @@ export const ChromaSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       memories,
       splitSummary,
       paperSimDashboard,
+      agentMonitorDashboard,
       lastDataSyncTs,
       roundState?.sequence_number,
       roundState?.data_snapshot_version,

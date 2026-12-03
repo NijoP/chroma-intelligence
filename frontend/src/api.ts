@@ -317,3 +317,9 @@ export async function controlPaperSimulator(
   const data = await res.json();
   return data.session;
 }
+
+export async function fetchAgentMonitorDashboard(): Promise<import("./types").AgentMonitorDashboard> {
+  const res = await fetch(`${BASE_URL}/intelligence/agent-report`);
+  if (!res.ok) throw new Error(`Failed to fetch agent monitor dashboard: ${res.statusText}`);
+  return res.json();
+}

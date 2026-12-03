@@ -881,6 +881,10 @@ pub struct NextColourForecast {
     pub selected_digit_model_name: String,
     pub digit_model_comparison: Vec<DigitModelComparison>,
     pub losing_streak_report: Option<LosingStreakReport>,
+    #[serde(default)]
+    pub sustained_performance: Option<SustainedPerformanceMonitor>,
+    #[serde(default)]
+    pub hypothesis_tests: Vec<GameHypothesisTest>,
     pub last_processed_round_id: String,
     pub verified_observation_count: usize,
     pub max_observed_round_id: String,
@@ -1431,4 +1435,122 @@ pub struct OpenRouterDashboard {
 pub struct OpenRouterControlRequest {
     pub action: String, // "START_LEARNING" | "COMPLETE_LEARNING" | "RESET_LEARNING" | "TRIGGER_RESEARCH" | "CHECK_HEALTH"
     pub target_duration_secs: Option<i64>,
+}
+
+// ==========================================
+// Native Gemini Subagent Live Monitor & Sustained Performance Benchmarks
+// ==========================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchmarkTargetStats {
+    pub target_pct: f64,
+    pub latest_10_acc: f64,
+    pub latest_20_acc: f64,
+    pub latest_50_acc: f64,
+    pub latest_100_acc: f64,
+    pub overall_acc: f64,
+    pub ci_95_lower: f64,
+    pub ci_95_upper: f64,
+    pub evaluated_count: usize,
+    pub correct_count: usize,
+    pub incorrect_count: usize,
+    pub current_win_streak: usize,
+    pub current_loss_streak: usize,
+    pub longest_win_streak: usize,
+    pub longest_loss_streak: usize,
+    pub top2_acc: f64,
+    pub top3_acc: f64,
+    pub top5_acc: f64,
+    pub status: String, // "TARGET_MET" | "TARGET_NOT_MET" | "PERFORMANCE_UNSTABLE" | "INSUFFICIENT_SAMPLE" | "VALIDATION_INCONCLUSIVE"
+    pub status_reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SustainedPerformanceMonitor {
+    pub colour_benchmark: BenchmarkTargetStats,
+    pub digit_benchmark: BenchmarkTargetStats,
+    pub prospective_dataset_count: usize,
+    pub prospective_min_target: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameHypothesisTest {
+    pub code: String,
+    pub name: String,
+    pub hypothesis_def: String,
+    pub statistic_name: String,
+    pub statistic_value: f64,
+    pub p_value: f64,
+    pub sample_size: usize,
+    pub status: String, // "NOT_REJECTED" | "REJECTED" | "INSUFFICIENT_EVIDENCE"
+    pub conclusion: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentMonitorReport {
+    pub id: i64,
+    pub monitor_id: String,
+    pub agent_status: String, // "INITIALIZING" | "CONNECTED" | "OBSERVING" | "ANALYSING" | "REPORTING" | "IDLE" | "DISCONNECTED" | "STOPPED"
+    pub current_task: String,
+    pub target_round_id: String,
+    pub latest_settled_round_id: String,
+    pub state_sequence_number: i64,
+    pub data_snapshot_version: String,
+    pub analysis_timestamp: i64,
+    pub leading_colour: String,
+    pub colour_probability_source: String,
+    pub leading_digit: i32,
+    pub digit_probability_source: String,
+    pub research_verdict: String, // "SUPPORTS_ESTIMATE" | "PARTIALLY_SUPPORTS_ESTIMATE" | "CHALLENGES_ESTIMATE" | "INSUFFICIENT_EVIDENCE" | "DATA_STALE" | "OBSERVATION_UNAVAILABLE"
+    pub streak_analysis: serde_json::Value,
+    pub sequence_analysis: serde_json::Value,
+    pub model_disagreement: Vec<String>,
+    pub findings: Vec<String>,
+    pub warnings: Vec<String>,
+    pub evidence_references: Vec<String>,
+    pub data_quality: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmitAgentMonitorReportRequest {
+    pub monitor_id: String,
+    #[serde(default)]
+    pub agent_status: Option<String>,
+    #[serde(default)]
+    pub current_task: Option<String>,
+    pub target_round_id: String,
+    pub latest_settled_round_id: String,
+    pub state_sequence_number: i64,
+    pub data_snapshot_version: String,
+    pub analysis_timestamp: i64,
+    pub leading_colour: String,
+    pub colour_probability_source: String,
+    pub leading_digit: i32,
+    pub digit_probability_source: String,
+    pub research_verdict: String,
+    #[serde(default)]
+    pub streak_analysis: serde_json::Value,
+    #[serde(default)]
+    pub sequence_analysis: serde_json::Value,
+    #[serde(default)]
+    pub model_disagreement: Vec<String>,
+    #[serde(default)]
+    pub findings: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub evidence_references: Vec<String>,
+    #[serde(default)]
+    pub data_quality: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentMonitorDashboard {
+    pub effective_status: String, // Reflects live heartbeat/report freshness ("OBSERVING" | "REPORTING" | "MONITOR_OFFLINE")
+    pub is_live_online: bool,
+    pub last_updated_age_secs: Option<i64>,
+    pub total_reports: usize,
+    pub latest_report: Option<AgentMonitorReport>,
+    pub recent_reports: Vec<AgentMonitorReport>,
 }

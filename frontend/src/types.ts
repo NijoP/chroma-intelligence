@@ -662,6 +662,8 @@ export interface NextColourForecast {
   selected_digit_model_name?: string;
   digit_model_comparison?: DigitModelComparison[];
   losing_streak_report?: LosingStreakReport | null;
+  sustained_performance?: SustainedPerformanceMonitor | null;
+  hypothesis_tests?: GameHypothesisTest[];
   last_processed_round_id?: string;
   verified_observation_count?: number;
   max_observed_round_id?: string;
@@ -1002,6 +1004,82 @@ export interface BrowserSyncRequest {
   color?: string;
   raw_data?: any;
   client_ts?: number;
+}
+
+export interface BenchmarkTargetStats {
+  target_pct: number;
+  latest_10_acc: number;
+  latest_20_acc: number;
+  latest_50_acc: number;
+  latest_100_acc: number;
+  overall_acc: number;
+  ci_95_lower: number;
+  ci_95_upper: number;
+  evaluated_count: number;
+  correct_count: number;
+  incorrect_count: number;
+  current_win_streak: number;
+  current_loss_streak: number;
+  longest_win_streak: number;
+  longest_loss_streak: number;
+  top2_acc: number;
+  top3_acc: number;
+  top5_acc: number;
+  status: string;
+  status_reason: string;
+}
+
+export interface SustainedPerformanceMonitor {
+  colour_benchmark: BenchmarkTargetStats;
+  digit_benchmark: BenchmarkTargetStats;
+  prospective_dataset_count: number;
+  prospective_min_target: number;
+}
+
+export interface GameHypothesisTest {
+  code: string;
+  name: string;
+  hypothesis_def: string;
+  statistic_name: string;
+  statistic_value: number;
+  p_value: number;
+  sample_size: number;
+  status: string;
+  conclusion: string;
+}
+
+export interface AgentMonitorReport {
+  id: number;
+  monitor_id: string;
+  agent_status: string;
+  current_task: string;
+  target_round_id: string;
+  latest_settled_round_id: string;
+  state_sequence_number: number;
+  data_snapshot_version: string;
+  analysis_timestamp: number;
+  leading_colour: string;
+  colour_probability_source: string;
+  leading_digit: number;
+  digit_probability_source: string;
+  research_verdict: string;
+  streak_analysis: Record<string, unknown>;
+  sequence_analysis: Record<string, unknown>;
+  model_disagreement: string[];
+  findings: string[];
+  warnings: string[];
+  evidence_references: string[];
+  data_quality: string;
+  created_at: number;
+}
+
+export interface AgentMonitorDashboard {
+  effective_status: string;
+  is_live_online: boolean;
+  last_updated_age_secs: number | null;
+  total_reports: number;
+  latest_report: AgentMonitorReport | null;
+  recent_reports: AgentMonitorReport[];
 }
 
 export interface AiModelRegistryRow {

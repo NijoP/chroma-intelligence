@@ -596,6 +596,7 @@ impl IntelligenceOrchestrator {
                 forecast.adaptive_research.as_ref(),
             );
             forecast.losing_streak_report = Some(report);
+            forecast.sustained_performance = Some(crate::stats::compute_sustained_performance_monitor(&all_settled));
         }
 
         // Attach transparent previous vs current prediction comparison (Parts 3 & 4)

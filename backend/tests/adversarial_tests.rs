@@ -1477,3 +1477,83 @@ async fn adv_15_paper_simulator_lifecycle_and_digit_coherence() {
     assert_eq!(sim_low["session"]["status"], "INSUFFICIENT_BANKROLL");
     assert!(sim_low["session"]["available_bankroll"].as_f64().unwrap() < 30.0);
 }
+
+#[tokio::test]
+async fn adv_16_agent_monitor_and_sustained_benchmarks() {
+    let (addr, _state) = spawn_test_server().await;
+
+    // 1. Seed 35 rounds so forecast has sustained_performance & hypothesis_tests
+    for i in 0..35_i64 {
+        let d = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9][(i as usize) % 10];
+        let rid = format!("{}", 376140000000001_i64 + i);
+        let (st, _) = send_http(
+            addr,
+            "POST",
+            "/api/observation/sync",
+            Some(json!({
+                "event_name": "ROUND_SETTLED",
+                "round_id": rid,
+                "digit": d,
+                "raw_data": { "origin": "https://wbgame.prospernest888.com" },
+                "client_ts": 1700000000000_i64 + i * 15000
+            })),
+        )
+        .await;
+        assert_eq!(st, 200);
+    }
+
+    let (_, fc) = send_http(addr, "GET", "/api/forecast/next", None).await;
+    assert!(fc["sustained_performance"].is_object());
+    assert_eq!(fc["sustained_performance"]["colour_benchmark"]["target_pct"], 0.7);
+    assert_eq!(fc["sustained_performance"]["digit_benchmark"]["target_pct"], 0.3);
+    assert!(fc["hypothesis_tests"].as_array().unwrap().len() >= 5);
+
+    // 2. Unauthorized agent report is rejected (401)
+    let report_body = json!({
+        "monitor_id": "CHROMA_LIVE_MONITOR",
+        "agent_status": "REPORTING",
+        "current_task": "Evaluating target 376140000000036",
+        "target_round_id": "376140000000036",
+        "latest_settled_round_id": "376140000000035",
+        "state_sequence_number": 35,
+        "data_snapshot_version": "SNAP_V35_376140000000035",
+        "analysis_timestamp": 1700000600000_i64,
+        "leading_colour": "GREEN",
+        "colour_probability_source": "RUST_BACKEND",
+        "leading_digit": 1,
+        "digit_probability_source": "RUST_BACKEND",
+        "research_verdict": "INSUFFICIENT_EVIDENCE",
+        "findings": ["Verified 35 rounds."],
+        "warnings": [],
+        "evidence_references": ["376140000000035"],
+        "data_quality": "VERIFIED"
+    });
+    let (st_unauth, _) = send_http(addr, "POST", "/api/intelligence/agent-report", Some(report_body.clone())).await;
+    assert_eq!(st_unauth, 401);
+
+    // 3. Authenticated agent report succeeds (200) and duplicate is rejected (409)
+    let client = reqwest_free_post(addr, "/api/intelligence/agent-report", &report_body, "chroma-native-subagent-local").await;
+    assert_eq!(client, 200);
+    let dup_status = reqwest_free_post(addr, "/api/intelligence/agent-report", &report_body, "chroma-native-subagent-local").await;
+    assert_eq!(dup_status, 409);
+
+    let (st_get, dash) = send_http(addr, "GET", "/api/intelligence/agent-report", None).await;
+    assert_eq!(st_get, 200);
+    assert_eq!(dash["is_live_online"], true);
+    assert_eq!(dash["total_reports"], 1);
+    assert_eq!(dash["latest_report"]["research_verdict"], "INSUFFICIENT_EVIDENCE");
+}
+
+async fn reqwest_free_post(addr: SocketAddr, path: &str, body: &Value, key: &str) -> u16 {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let body_str = body.to_string();
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nx-chroma-agent-key: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        path, key, body_str.len(), body_str
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let raw_str = String::from_utf8_lossy(&raw);
+    raw_str.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse::<u16>().unwrap()
+}

@@ -29,7 +29,7 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
   authoritativeTargetRound,
   isArchiveFallback,
 }) => {
-  const { splitSummary, snapshots, paperSimDashboard, refreshLedgerAndSplits } = useChromaData();
+  const { splitSummary, snapshots, paperSimDashboard, agentMonitorDashboard, refreshLedgerAndSplits } = useChromaData();
   const [simActionLoading, setSimActionLoading] = useState(false);
   const [seqWindow, setSeqWindow] = useState<5 | 10 | 20 | 50 | 100>(20);
   const [selectedDigit, setSelectedDigit] = useState<number>(forecast.leading_digit ?? 1);
@@ -1196,6 +1196,163 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
           </div>
         )}
       </div>
+
+      {/* ========================================================= */}
+      {/* I. GEMINI SUBAGENT — LIVE INTELLIGENCE MONITOR            */}
+      {/* ========================================================= */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div className="flex items-center space-x-2">
+            <Brain className="w-5 h-5 text-cyan-400" />
+            <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+              GEMINI SUBAGENT — LIVE INTELLIGENCE MONITOR
+            </h3>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded text-xs font-bold border ${
+              agentMonitorDashboard?.is_live_online
+                ? "bg-emerald-950/60 text-emerald-400 border-emerald-800"
+                : "bg-slate-950 text-slate-400 border-slate-700"
+            }`}
+          >
+            {agentMonitorDashboard?.effective_status || "MONITOR_OFFLINE"}
+            {agentMonitorDashboard?.last_updated_age_secs !== null &&
+            agentMonitorDashboard?.last_updated_age_secs !== undefined
+              ? ` (${agentMonitorDashboard.last_updated_age_secs}s ago)`
+              : ""}
+          </span>
+        </div>
+
+        {agentMonitorDashboard?.latest_report ? (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="bg-slate-950/80 border border-slate-800 rounded p-2.5">
+                <div className="text-[10px] text-slate-500">LAST PROCESSED ROUND</div>
+                <div className="text-slate-100 font-bold">
+                  #{agentMonitorDashboard.latest_report.latest_settled_round_id.slice(-6)} (seq #{agentMonitorDashboard.latest_report.state_sequence_number})
+                </div>
+              </div>
+              <div className="bg-slate-950/80 border border-slate-800 rounded p-2.5">
+                <div className="text-[10px] text-slate-500">MONITOR VERDICT</div>
+                <div className="text-cyan-300 font-bold">
+                  {agentMonitorDashboard.latest_report.research_verdict}
+                </div>
+              </div>
+              <div className="bg-slate-950/80 border border-slate-800 rounded p-2.5">
+                <div className="text-[10px] text-slate-500">RUST CANDIDATE</div>
+                <div className="text-slate-100 font-bold">
+                  {agentMonitorDashboard.latest_report.leading_colour} / D{agentMonitorDashboard.latest_report.leading_digit}
+                </div>
+              </div>
+              <div className="bg-slate-950/80 border border-slate-800 rounded p-2.5">
+                <div className="text-[10px] text-slate-500">DATA QUALITY / REPORTS</div>
+                <div className="text-slate-100 font-bold">
+                  {agentMonitorDashboard.latest_report.data_quality} ({agentMonitorDashboard.total_reports} total)
+                </div>
+              </div>
+            </div>
+            <div className="bg-slate-950/60 border border-slate-800 rounded p-3 space-y-1">
+              <div className="text-[10px] text-slate-500 uppercase">Current Task &amp; Findings</div>
+              <div className="text-slate-300">{agentMonitorDashboard.latest_report.current_task}</div>
+              {agentMonitorDashboard.latest_report.findings.map((f, idx) => (
+                <div key={idx} className="text-emerald-300/90">• {f}</div>
+              ))}
+              {agentMonitorDashboard.latest_report.warnings.map((w, idx) => (
+                <div key={idx} className="text-amber-300">⚠ {w}</div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="text-xs text-slate-500">
+            MONITOR OFFLINE — No native Antigravity subagent report published yet. Rust mathematical engine and paper simulator remain active.
+          </div>
+        )}
+      </div>
+
+      {/* ========================================================= */}
+      {/* J. SUSTAINED PREDICTION PERFORMANCE (70% COLOUR / 30% DIGIT) */}
+      {/* ========================================================= */}
+      {forecast.sustained_performance && (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4 font-mono">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="flex items-center space-x-2">
+              <Target className="w-5 h-5 text-amber-400" />
+              <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
+                SUSTAINED PREDICTION PERFORMANCE (70% COLOUR / 30% EXACT DIGIT)
+              </h3>
+            </div>
+            <span className="text-[11px] text-slate-400">
+              Prospective Ledger: {forecast.sustained_performance.prospective_dataset_count} / {forecast.sustained_performance.prospective_min_target} target evaluations
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            {[
+              { title: "COLOUR BENCHMARK (TARGET 70.0%)", b: forecast.sustained_performance.colour_benchmark },
+              { title: "EXACT DIGIT BENCHMARK (TARGET 30.0%)", b: forecast.sustained_performance.digit_benchmark },
+            ].map((item) => (
+              <div key={item.title} className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-200">{item.title}</span>
+                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                    item.b.status === "TARGET_MET"
+                      ? "bg-emerald-950/60 text-emerald-400 border-emerald-800"
+                      : item.b.status === "PERFORMANCE_UNSTABLE"
+                      ? "bg-amber-950/60 text-amber-400 border-amber-800"
+                      : "bg-rose-950/60 text-rose-400 border-rose-800"
+                  }`}>
+                    {item.b.status}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-2 text-center pt-1">
+                  <div className="bg-slate-900 rounded p-1.5"><div className="text-[10px] text-slate-500">L10</div><div className="text-slate-100 font-bold">{(item.b.latest_10_acc * 100).toFixed(1)}%</div></div>
+                  <div className="bg-slate-900 rounded p-1.5"><div className="text-[10px] text-slate-500">L20</div><div className="text-slate-100 font-bold">{(item.b.latest_20_acc * 100).toFixed(1)}%</div></div>
+                  <div className="bg-slate-900 rounded p-1.5"><div className="text-[10px] text-slate-500">L50</div><div className="text-slate-100 font-bold">{(item.b.latest_50_acc * 100).toFixed(1)}%</div></div>
+                  <div className="bg-slate-900 rounded p-1.5"><div className="text-[10px] text-slate-500">L100</div><div className="text-slate-100 font-bold">{(item.b.latest_100_acc * 100).toFixed(1)}%</div></div>
+                  <div className="bg-slate-900 rounded p-1.5"><div className="text-[10px] text-slate-500">ALL</div><div className="text-cyan-300 font-bold">{(item.b.overall_acc * 100).toFixed(1)}%</div></div>
+                </div>
+                <div className="text-[11px] text-slate-400 flex flex-wrap justify-between gap-2 pt-1">
+                  <span>Hits: {item.b.correct_count}/{item.b.evaluated_count} (95% CI {(item.b.ci_95_lower * 100).toFixed(1)}%–{(item.b.ci_95_upper * 100).toFixed(1)}%)</span>
+                  <span>Streaks W/L: {item.b.current_win_streak}/{item.b.current_loss_streak} (Max {item.b.longest_win_streak}/{item.b.longest_loss_streak})</span>
+                </div>
+                {item.title.includes("DIGIT") && (
+                  <div className="text-[11px] text-slate-400">
+                    Coverage: Top-2 {(item.b.top2_acc * 100).toFixed(1)}% • Top-3 {(item.b.top3_acc * 100).toFixed(1)}% • Top-5 {(item.b.top5_acc * 100).toFixed(1)}%
+                  </div>
+                )}
+                <div className="text-[11px] text-slate-400">{item.b.status_reason}</div>
+              </div>
+            ))}
+          </div>
+
+          {forecast.hypothesis_tests && forecast.hypothesis_tests.length > 0 && (
+            <div className="overflow-x-auto pt-2">
+              <table className="w-full text-left text-[11px]">
+                <thead className="text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="py-1.5 pr-3">Hypothesis</th>
+                    <th className="py-1.5 pr-3">Statistic</th>
+                    <th className="py-1.5 pr-3">p-value</th>
+                    <th className="py-1.5 pr-3">Status</th>
+                    <th className="py-1.5">Conclusion</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                  {forecast.hypothesis_tests.map((h) => (
+                    <tr key={h.code}>
+                      <td className="py-1.5 pr-3 text-slate-200 font-semibold">{h.code}: {h.name}</td>
+                      <td className="py-1.5 pr-3">{h.statistic_name} = {h.statistic_value.toFixed(3)}</td>
+                      <td className="py-1.5 pr-3">{h.p_value.toFixed(4)}</td>
+                      <td className={`py-1.5 pr-3 font-bold ${h.status === "REJECTED" ? "text-amber-300" : "text-emerald-400"}`}>{h.status}</td>
+                      <td className="py-1.5 text-slate-400">{h.conclusion}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

@@ -2537,6 +2537,338 @@ fn compute_adaptive_digit_bundle(rounds: &[Round], target_red: f64, target_green
 }
 
 /// Computes complete chronological losing-streak & A/B/C/D outcome analytics over ALL settled snapshots.
+pub fn compute_sustained_performance_monitor(
+    settled_asc: &[PredictionSnapshot],
+) -> crate::models::SustainedPerformanceMonitor {
+    let wilson = |k: usize, n: usize| -> (f64, f64) {
+        if n == 0 {
+            return (0.0, 1.0);
+        }
+        let z = 1.96f64;
+        let p = k as f64 / n as f64;
+        let nf = n as f64;
+        let denom = 1.0 + z * z / nf;
+        let center = (p + z * z / (2.0 * nf)) / denom;
+        let half = (z * ((p * (1.0 - p) + z * z / (4.0 * nf)) / nf).sqrt()) / denom;
+        ((center - half).max(0.0), (center + half).min(1.0))
+    };
+
+    let roll_acc = |vec: &[bool], w: usize| -> f64 {
+        let sub = &vec[vec.len().saturating_sub(w)..];
+        if sub.is_empty() {
+            0.0
+        } else {
+            sub.iter().filter(|&&b| b).count() as f64 / sub.len() as f64
+        }
+    };
+
+    let streaks = |vec: &[bool]| -> (usize, usize, usize, usize) {
+        let mut cur_w = 0usize;
+        let mut cur_l = 0usize;
+        let mut max_w = 0usize;
+        let mut max_l = 0usize;
+        for &b in vec {
+            if b {
+                cur_w += 1;
+                cur_l = 0;
+                max_w = max_w.max(cur_w);
+            } else {
+                cur_l += 1;
+                cur_w = 0;
+                max_l = max_l.max(cur_l);
+            }
+        }
+        (cur_w, cur_l, max_w, max_l)
+    };
+
+    let mut col_hits: Vec<bool> = Vec::new();
+    let mut dig_top1: Vec<bool> = Vec::new();
+    let mut dig_top2: Vec<bool> = Vec::new();
+    let mut dig_top3: Vec<bool> = Vec::new();
+    let mut dig_top5: Vec<bool> = Vec::new();
+
+    for s in settled_asc {
+        if let Some(ref ac) = s.actual_color {
+            if s.leading_color == "RED" || s.leading_color == "GREEN" {
+                col_hits.push(ac.contains(&s.leading_color));
+            }
+        }
+        if let (Some(pd), Some(ad)) = (s.predicted_digit, s.actual_digit) {
+            dig_top1.push(pd == ad);
+            let mut ranked: Vec<(i32, f64)> = serde_json::from_str::<Vec<DigitProb>>(&s.digit_probabilities_json)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|d| (d.digit, d.probability))
+                .collect();
+            ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let top2: Vec<i32> = ranked.iter().take(2).map(|x| x.0).collect();
+            let top3: Vec<i32> = ranked.iter().take(3).map(|x| x.0).collect();
+            let top5: Vec<i32> = ranked.iter().take(5).map(|x| x.0).collect();
+            dig_top2.push(top2.contains(&ad) || pd == ad);
+            dig_top3.push(top3.contains(&ad) || pd == ad);
+            dig_top5.push(top5.contains(&ad) || pd == ad);
+        }
+    }
+
+    let c_n = col_hits.len();
+    let c_k = col_hits.iter().filter(|&&b| b).count();
+    let c_overall = if c_n > 0 { c_k as f64 / c_n as f64 } else { 0.0 };
+    let (c_lo, c_hi) = wilson(c_k, c_n);
+    let (c_cw, c_cl, c_mw, c_ml) = streaks(&col_hits);
+    let c_l10 = roll_acc(&col_hits, 10);
+    let c_l50 = roll_acc(&col_hits, 50);
+    let (c_status, c_reason) = if c_n < 30 {
+        (
+            "INSUFFICIENT_SAMPLE".to_string(),
+            format!("Only {} settled colour predictions (minimum 30 required).", c_n),
+        )
+    } else if c_overall >= 0.70 && c_l50 >= 0.65 && c_n >= 100 && c_lo >= 0.60 {
+        (
+            "TARGET_MET".to_string(),
+            format!("Sustained colour accuracy {:.1}% (95% CI {:.1}%-{:.1}%) meets 70% benchmark.", c_overall * 100.0, c_lo * 100.0, c_hi * 100.0),
+        )
+    } else if c_l10 >= 0.70 && c_overall < 0.60 {
+        (
+            "PERFORMANCE_UNSTABLE".to_string(),
+            format!("Latest-10 hit {:.1}%, but overall {:.1}% remains below 70% sustained target.", c_l10 * 100.0, c_overall * 100.0),
+        )
+    } else {
+        (
+            "TARGET_NOT_MET".to_string(),
+            format!("Overall {:.1}% (95% CI {:.1}%-{:.1}%) is below the 70.0% prospective target.", c_overall * 100.0, c_lo * 100.0, c_hi * 100.0),
+        )
+    };
+
+    let d_n = dig_top1.len();
+    let d_k = dig_top1.iter().filter(|&&b| b).count();
+    let d_overall = if d_n > 0 { d_k as f64 / d_n as f64 } else { 0.0 };
+    let (d_lo, d_hi) = wilson(d_k, d_n);
+    let (d_cw, d_cl, d_mw, d_ml) = streaks(&dig_top1);
+    let d_l10 = roll_acc(&dig_top1, 10);
+    let d_l50 = roll_acc(&dig_top1, 50);
+    let (d_status, d_reason) = if d_n < 30 {
+        (
+            "INSUFFICIENT_SAMPLE".to_string(),
+            format!("Only {} exact-digit evaluations (minimum 30 required).", d_n),
+        )
+    } else if d_overall >= 0.30 && d_l50 >= 0.25 && d_n >= 100 && d_lo >= 0.22 {
+        (
+            "TARGET_MET".to_string(),
+            format!("Sustained exact top-1 accuracy {:.1}% meets 30% benchmark.", d_overall * 100.0),
+        )
+    } else if d_l10 >= 0.30 && d_overall < 0.20 {
+        (
+            "PERFORMANCE_UNSTABLE".to_string(),
+            format!("Latest-10 exact hit {:.1}%, but overall {:.1}% remains below 30% sustained target.", d_l10 * 100.0, d_overall * 100.0),
+        )
+    } else {
+        (
+            "TARGET_NOT_MET".to_string(),
+            format!("Overall exact top-1 {:.1}% (95% CI {:.1}%-{:.1}%) is below the 30.0% target (uniform baseline = 10.0%).", d_overall * 100.0, d_lo * 100.0, d_hi * 100.0),
+        )
+    };
+
+    crate::models::SustainedPerformanceMonitor {
+        colour_benchmark: crate::models::BenchmarkTargetStats {
+            target_pct: 0.70,
+            latest_10_acc: c_l10,
+            latest_20_acc: roll_acc(&col_hits, 20),
+            latest_50_acc: c_l50,
+            latest_100_acc: roll_acc(&col_hits, 100),
+            overall_acc: c_overall,
+            ci_95_lower: c_lo,
+            ci_95_upper: c_hi,
+            evaluated_count: c_n,
+            correct_count: c_k,
+            incorrect_count: c_n.saturating_sub(c_k),
+            current_win_streak: c_cw,
+            current_loss_streak: c_cl,
+            longest_win_streak: c_mw,
+            longest_loss_streak: c_ml,
+            top2_acc: c_overall,
+            top3_acc: c_overall,
+            top5_acc: c_overall,
+            status: c_status,
+            status_reason: c_reason,
+        },
+        digit_benchmark: crate::models::BenchmarkTargetStats {
+            target_pct: 0.30,
+            latest_10_acc: d_l10,
+            latest_20_acc: roll_acc(&dig_top1, 20),
+            latest_50_acc: d_l50,
+            latest_100_acc: roll_acc(&dig_top1, 100),
+            overall_acc: d_overall,
+            ci_95_lower: d_lo,
+            ci_95_upper: d_hi,
+            evaluated_count: d_n,
+            correct_count: d_k,
+            incorrect_count: d_n.saturating_sub(d_k),
+            current_win_streak: d_cw,
+            current_loss_streak: d_cl,
+            longest_win_streak: d_mw,
+            longest_loss_streak: d_ml,
+            top2_acc: if d_n > 0 { dig_top2.iter().filter(|&&b| b).count() as f64 / d_n as f64 } else { 0.0 },
+            top3_acc: if d_n > 0 { dig_top3.iter().filter(|&&b| b).count() as f64 / d_n as f64 } else { 0.0 },
+            top5_acc: if d_n > 0 { dig_top5.iter().filter(|&&b| b).count() as f64 / d_n as f64 } else { 0.0 },
+            status: d_status,
+            status_reason: d_reason,
+        },
+        prospective_dataset_count: c_n,
+        prospective_min_target: 500,
+    }
+}
+
+pub fn compute_game_hypothesis_tests(rounds: &[Round]) -> Vec<crate::models::GameHypothesisTest> {
+    let digits: Vec<usize> = rounds
+        .iter()
+        .filter_map(|r| r.digit.filter(|d| (0..=9).contains(d)).map(|d| d as usize))
+        .collect();
+    let n = digits.len();
+    if n < 20 {
+        return vec![crate::models::GameHypothesisTest {
+            code: "H_SAMPLE".to_string(),
+            name: "Minimum Hypothesis Sample".to_string(),
+            hypothesis_def: "Requires at least 20 verified rounds for hypothesis testing.".to_string(),
+            statistic_name: "N".to_string(),
+            statistic_value: n as f64,
+            p_value: 1.0,
+            sample_size: n,
+            status: "INSUFFICIENT_EVIDENCE".to_string(),
+            conclusion: "Awaiting >= 20 verified rounds.".to_string(),
+        }];
+    }
+
+    let mut d_cnt = [0usize; 10];
+    let mut red_cnt = 0usize;
+    let mut violet_cnt = 0usize;
+    for &d in &digits {
+        d_cnt[d] += 1;
+        if d % 2 == 0 { red_cnt += 1; }
+        if d == 0 || d == 5 { violet_cnt += 1; }
+    }
+    let erfc_approx = |x: f64| -> f64 {
+        let z = x.abs();
+        let t = 1.0 / (1.0 + 0.5 * z);
+        let ans = t * (-z * z - 1.26551223
+            + t * (1.00002368
+            + t * (0.37409196
+            + t * (0.09678418
+            + t * (-0.18628806
+            + t * (0.27886807
+            + t * (-1.13520398
+            + t * (1.48851587
+            + t * (-0.82215223 + t * 0.17087277))))))))).exp();
+        if x >= 0.0 { ans } else { 2.0 - ans }
+    };
+    let two_tailed_p_from_z = |z: f64| -> f64 {
+        erfc_approx(z.abs() / std::f64::consts::SQRT_2).clamp(0.0, 1.0)
+    };
+    let exp_d = n as f64 / 10.0;
+    let chi2_d: f64 = d_cnt.iter().map(|&c| (c as f64 - exp_d).powi(2) / exp_d).sum();
+    // Wilson-Hilferty normal approximation for Chi2(df=9) upper-tail p-value
+    let k_df = 9.0f64;
+    let wh_z = ((chi2_d / k_df).cbrt() - (1.0 - 2.0 / (9.0 * k_df))) / (2.0 / (9.0 * k_df)).sqrt();
+    let p_d = (0.5 * erfc_approx(wh_z / std::f64::consts::SQRT_2)).clamp(0.0, 1.0);
+
+    let p_r = red_cnt as f64 / n as f64;
+    let z_col = (p_r - 0.50) / (0.25 / n as f64).sqrt();
+    let p_col = two_tailed_p_from_z(z_col);
+
+    // Markov-1 colour dependence: P(R|R) vs P(R|G)
+    let (mut rr, mut r_prev, mut gr, mut g_prev) = (0usize, 0usize, 0usize, 0usize);
+    for i in 1..n {
+        let prev_r = digits[i - 1] % 2 == 0;
+        let cur_r = digits[i] % 2 == 0;
+        if prev_r {
+            r_prev += 1;
+            if cur_r { rr += 1; }
+        } else {
+            g_prev += 1;
+            if cur_r { gr += 1; }
+        }
+    }
+    let pr_r = if r_prev > 0 { rr as f64 / r_prev as f64 } else { 0.5 };
+    let pr_g = if g_prev > 0 { gr as f64 / g_prev as f64 } else { 0.5 };
+    let z_markov = if r_prev > 0 && g_prev > 0 {
+        let p_pool = (rr + gr) as f64 / (r_prev + g_prev) as f64;
+        let se = (p_pool * (1.0 - p_pool) * (1.0 / r_prev as f64 + 1.0 / g_prev as f64)).sqrt().max(1e-9);
+        (pr_r - pr_g) / se
+    } else {
+        0.0
+    };
+    let p_markov = two_tailed_p_from_z(z_markov);
+
+    // Temporal half-split parity drift
+    let mid = n / 2;
+    let r1 = digits[..mid].iter().filter(|&&d| d % 2 == 0).count() as f64 / mid.max(1) as f64;
+    let r2 = digits[mid..].iter().filter(|&&d| d % 2 == 0).count() as f64 / (n - mid).max(1) as f64;
+    let z_drift = (r1 - r2) / (0.25 * (1.0 / mid.max(1) as f64 + 1.0 / (n - mid).max(1) as f64)).sqrt();
+    let p_drift = two_tailed_p_from_z(z_drift);
+
+    // Violet 0/5 overlap rate vs theoretical 20%
+    let p_v = violet_cnt as f64 / n as f64;
+    let z_v = (p_v - 0.20) / (0.16 / n as f64).sqrt();
+    let p_violet = two_tailed_p_from_z(z_v);
+
+    vec![
+        crate::models::GameHypothesisTest {
+            code: "H_A".to_string(),
+            name: "Uniform Digit i.i.d. (P=0.10 each)".to_string(),
+            hypothesis_def: "Digits 0-9 are drawn uniformly with equal probability 10%.".to_string(),
+            statistic_name: "Chi2(df=9)".to_string(),
+            statistic_value: chi2_d,
+            p_value: p_d,
+            sample_size: n,
+            status: if p_d < 0.05 { "REJECTED" } else { "NOT_REJECTED" }.to_string(),
+            conclusion: if p_d < 0.05 { "Digit counts deviate from uniform (p<0.05); verify prospectively." } else { "Consistent with uniform 0-9 RNG (p>=0.05)." }.to_string(),
+        },
+        crate::models::GameHypothesisTest {
+            code: "H_B".to_string(),
+            name: "Balanced Primary Colour (P(RED)=50%)".to_string(),
+            hypothesis_def: "Primary colour parity (Even=RED, Odd=GREEN) equals 50/50.".to_string(),
+            statistic_name: "z-stat".to_string(),
+            statistic_value: z_col,
+            p_value: p_col,
+            sample_size: n,
+            status: if p_col < 0.05 { "REJECTED" } else { "NOT_REJECTED" }.to_string(),
+            conclusion: format!("Observed RED={:.2}% vs 50.00% (p={:.4}).", p_r * 100.0, p_col),
+        },
+        crate::models::GameHypothesisTest {
+            code: "H_D".to_string(),
+            name: "1st-Order Markov Colour Independence".to_string(),
+            hypothesis_def: "P(RED_t | RED_{t-1}) == P(RED_t | GREEN_{t-1}).".to_string(),
+            statistic_name: "z-diff".to_string(),
+            statistic_value: z_markov,
+            p_value: p_markov,
+            sample_size: n.saturating_sub(1),
+            status: if p_markov < 0.05 { "REJECTED" } else { "NOT_REJECTED" }.to_string(),
+            conclusion: format!("P(R|R)={:.1}% vs P(R|G)={:.1}% (p={:.4}).", pr_r * 100.0, pr_g * 100.0, p_markov),
+        },
+        crate::models::GameHypothesisTest {
+            code: "H_F".to_string(),
+            name: "Temporal Stationarity (First vs Second Half)".to_string(),
+            hypothesis_def: "Colour distribution is stationary between earlier and recent halves.".to_string(),
+            statistic_name: "z-drift".to_string(),
+            statistic_value: z_drift,
+            p_value: p_drift,
+            sample_size: n,
+            status: if p_drift < 0.05 { "REJECTED" } else { "NOT_REJECTED" }.to_string(),
+            conclusion: format!("Half-1 RED={:.1}% vs Half-2 RED={:.1}% (p={:.4}).", r1 * 100.0, r2 * 100.0, p_drift),
+        },
+        crate::models::GameHypothesisTest {
+            code: "H_G".to_string(),
+            name: "Violet Special-Digit Frequency (P=20%)".to_string(),
+            hypothesis_def: "Digits {0,5} occur at theoretical 20.0% frequency.".to_string(),
+            statistic_name: "z-stat".to_string(),
+            statistic_value: z_v,
+            p_value: p_violet,
+            sample_size: n,
+            status: if p_violet < 0.05 { "REJECTED" } else { "NOT_REJECTED" }.to_string(),
+            conclusion: format!("Observed Violet {{0,5}}={:.2}% vs 20.00% (p={:.4}).", p_v * 100.0, p_violet),
+        },
+    ]
+}
+
 pub fn compute_losing_streak_report(
     settled_asc: &[PredictionSnapshot],
     cp: &IndependentColourMetrics,
@@ -3031,6 +3363,8 @@ pub fn compute_next_colour_forecast(
         selected_digit_model_name: digit_bundle.selected_model_name,
         digit_model_comparison: digit_bundle.comparisons,
         losing_streak_report: None,
+        sustained_performance: None,
+        hypothesis_tests: compute_game_hypothesis_tests(rounds),
         last_processed_round_id: max_observed_round_id.clone(),
         verified_observation_count: total,
         max_observed_round_id,

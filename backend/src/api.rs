@@ -1156,3 +1156,89 @@ pub async fn control_paper_simulator_handler(
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
+
+// POST /api/intelligence/agent-report
+pub async fn submit_agent_monitor_report_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<crate::models::SubmitAgentMonitorReportRequest>,
+) -> impl IntoResponse {
+    let expected_key = std::env::var("CHROMA_AGENT_REPORT_KEY")
+        .unwrap_or_else(|_| "chroma-native-subagent-local".to_string());
+    let supplied_key = headers
+        .get("x-chroma-agent-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if supplied_key != expected_key {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized agent monitor report" })),
+        )
+            .into_response();
+    }
+
+    if req.monitor_id.trim().is_empty()
+        || req.target_round_id.trim().is_empty()
+        || req.latest_settled_round_id.trim().is_empty()
+        || req.data_snapshot_version.trim().is_empty()
+        || req.state_sequence_number < 0
+        || req.analysis_timestamp <= 0
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid or missing required agent report fields" })),
+        )
+            .into_response();
+    }
+
+    let valid_verdicts = [
+        "SUPPORTS_ESTIMATE",
+        "PARTIALLY_SUPPORTS_ESTIMATE",
+        "CHALLENGES_ESTIMATE",
+        "INSUFFICIENT_EVIDENCE",
+        "DATA_STALE",
+        "OBSERVATION_UNAVAILABLE",
+    ];
+    if !valid_verdicts.contains(&req.research_verdict.as_str()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid research_verdict" })),
+        )
+            .into_response();
+    }
+
+    match state.db.insert_agent_monitor_report(&req) {
+        Ok(report) => {
+            let _ = state.broadcast_tx.send(crate::models::WsMessage {
+                event_type: "AGENT_MONITOR_REPORT".to_string(),
+                payload: serde_json::json!({ "report": report }),
+                timestamp: chrono::Utc::now().timestamp_millis(),
+            });
+            (StatusCode::OK, Json(json!({ "ok": true, "report": report }))).into_response()
+        }
+        Err(e) if e == "DUPLICATE_REPORT" => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "Duplicate agent report for target_round_id and state_sequence_number" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+// GET /api/intelligence/agent-report
+pub async fn get_agent_monitor_reports_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    match state.db.get_agent_monitor_dashboard(15) {
+        Ok(dash) => (StatusCode::OK, Json(dash)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}

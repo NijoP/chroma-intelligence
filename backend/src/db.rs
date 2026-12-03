@@ -419,6 +419,42 @@ impl Database {
             )?;
         }
 
+        // Migration 10: Native Gemini Subagent Live Monitor Reports
+        if !applied_versions.contains(&10) {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS agent_monitor_reports (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    monitor_id TEXT NOT NULL,
+                    agent_status TEXT NOT NULL,
+                    current_task TEXT NOT NULL,
+                    target_round_id TEXT NOT NULL,
+                    latest_settled_round_id TEXT NOT NULL,
+                    state_sequence_number INTEGER NOT NULL,
+                    data_snapshot_version TEXT NOT NULL,
+                    analysis_timestamp INTEGER NOT NULL,
+                    leading_colour TEXT NOT NULL,
+                    colour_probability_source TEXT NOT NULL,
+                    leading_digit INTEGER NOT NULL,
+                    digit_probability_source TEXT NOT NULL,
+                    research_verdict TEXT NOT NULL,
+                    streak_analysis_json TEXT NOT NULL,
+                    sequence_analysis_json TEXT NOT NULL,
+                    model_disagreement_json TEXT NOT NULL,
+                    findings_json TEXT NOT NULL,
+                    warnings_json TEXT NOT NULL,
+                    evidence_references_json TEXT NOT NULL,
+                    data_quality TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    UNIQUE(monitor_id, target_round_id, state_sequence_number)
+                );"
+            )?;
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (10, ?1, 'Native Gemini Subagent Live Monitor Reports Table')",
+                params![now],
+            )?;
+        }
+
         Ok(())
     }
 
@@ -2654,6 +2690,185 @@ impl Database {
             })
         })?;
         rows.collect()
+    }
+
+    // ==========================================
+    // Native Gemini Subagent Live Monitor Reports
+    // ==========================================
+
+    pub fn insert_agent_monitor_report(
+        &self,
+        req: &crate::models::SubmitAgentMonitorReportRequest,
+    ) -> std::result::Result<crate::models::AgentMonitorReport, String> {
+        let conn = self.conn.lock().unwrap();
+        let dup: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_monitor_reports WHERE monitor_id = ?1 AND target_round_id = ?2 AND state_sequence_number = ?3)",
+                params![req.monitor_id, req.target_round_id, req.state_sequence_number],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if dup {
+            return Err("DUPLICATE_REPORT".to_string());
+        }
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let agent_status = req
+            .agent_status
+            .clone()
+            .unwrap_or_else(|| "REPORTING".to_string());
+        let current_task = req
+            .current_task
+            .clone()
+            .unwrap_or_else(|| format!("Evaluating target #{}", req.target_round_id));
+        let data_quality = req
+            .data_quality
+            .clone()
+            .unwrap_or_else(|| "VERIFIED".to_string());
+
+        conn.execute(
+            "INSERT INTO agent_monitor_reports (
+                monitor_id, agent_status, current_task, target_round_id, latest_settled_round_id,
+                state_sequence_number, data_snapshot_version, analysis_timestamp,
+                leading_colour, colour_probability_source, leading_digit, digit_probability_source,
+                research_verdict, streak_analysis_json, sequence_analysis_json,
+                model_disagreement_json, findings_json, warnings_json, evidence_references_json,
+                data_quality, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            params![
+                req.monitor_id,
+                agent_status,
+                current_task,
+                req.target_round_id,
+                req.latest_settled_round_id,
+                req.state_sequence_number,
+                req.data_snapshot_version,
+                req.analysis_timestamp,
+                req.leading_colour,
+                req.colour_probability_source,
+                req.leading_digit,
+                req.digit_probability_source,
+                req.research_verdict,
+                serde_json::to_string(&req.streak_analysis).unwrap_or_else(|_| "{}".to_string()),
+                serde_json::to_string(&req.sequence_analysis).unwrap_or_else(|_| "{}".to_string()),
+                serde_json::to_string(&req.model_disagreement).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&req.findings).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&req.warnings).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&req.evidence_references).unwrap_or_else(|_| "[]".to_string()),
+                data_quality,
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let id = conn.last_insert_rowid();
+        Ok(crate::models::AgentMonitorReport {
+            id,
+            monitor_id: req.monitor_id.clone(),
+            agent_status,
+            current_task,
+            target_round_id: req.target_round_id.clone(),
+            latest_settled_round_id: req.latest_settled_round_id.clone(),
+            state_sequence_number: req.state_sequence_number,
+            data_snapshot_version: req.data_snapshot_version.clone(),
+            analysis_timestamp: req.analysis_timestamp,
+            leading_colour: req.leading_colour.clone(),
+            colour_probability_source: req.colour_probability_source.clone(),
+            leading_digit: req.leading_digit,
+            digit_probability_source: req.digit_probability_source.clone(),
+            research_verdict: req.research_verdict.clone(),
+            streak_analysis: req.streak_analysis.clone(),
+            sequence_analysis: req.sequence_analysis.clone(),
+            model_disagreement: req.model_disagreement.clone(),
+            findings: req.findings.clone(),
+            warnings: req.warnings.clone(),
+            evidence_references: req.evidence_references.clone(),
+            data_quality,
+            created_at: now,
+        })
+    }
+
+    pub fn get_agent_monitor_dashboard(
+        &self,
+        limit: usize,
+    ) -> Result<crate::models::AgentMonitorDashboard> {
+        let conn = self.conn.lock().unwrap();
+        let total_reports: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM agent_monitor_reports",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT id, monitor_id, agent_status, current_task, target_round_id, latest_settled_round_id,
+                    state_sequence_number, data_snapshot_version, analysis_timestamp,
+                    leading_colour, colour_probability_source, leading_digit, digit_probability_source,
+                    research_verdict, streak_analysis_json, sequence_analysis_json,
+                    model_disagreement_json, findings_json, warnings_json, evidence_references_json,
+                    data_quality, created_at
+             FROM agent_monitor_reports
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(crate::models::AgentMonitorReport {
+                id: r.get(0)?,
+                monitor_id: r.get(1)?,
+                agent_status: r.get(2)?,
+                current_task: r.get(3)?,
+                target_round_id: r.get(4)?,
+                latest_settled_round_id: r.get(5)?,
+                state_sequence_number: r.get(6)?,
+                data_snapshot_version: r.get(7)?,
+                analysis_timestamp: r.get(8)?,
+                leading_colour: r.get(9)?,
+                colour_probability_source: r.get(10)?,
+                leading_digit: r.get(11)?,
+                digit_probability_source: r.get(12)?,
+                research_verdict: r.get(13)?,
+                streak_analysis: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or_else(|_| serde_json::json!({})),
+                sequence_analysis: serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or_else(|_| serde_json::json!({})),
+                model_disagreement: serde_json::from_str(&r.get::<_, String>(16)?).unwrap_or_default(),
+                findings: serde_json::from_str(&r.get::<_, String>(17)?).unwrap_or_default(),
+                warnings: serde_json::from_str(&r.get::<_, String>(18)?).unwrap_or_default(),
+                evidence_references: serde_json::from_str(&r.get::<_, String>(19)?).unwrap_or_default(),
+                data_quality: r.get(20)?,
+                created_at: r.get(21)?,
+            })
+        })?;
+        let recent_reports: Vec<crate::models::AgentMonitorReport> = rows.collect::<Result<Vec<_>>>()?;
+        let latest_report = recent_reports.first().cloned();
+        let now = chrono::Utc::now().timestamp_millis();
+        let last_updated_age_secs = latest_report
+            .as_ref()
+            .map(|rep| ((now - rep.created_at) / 1000).max(0));
+        let is_live_online = latest_report
+            .as_ref()
+            .map(|rep| {
+                rep.agent_status != "STOPPED"
+                    && rep.agent_status != "DISCONNECTED"
+                    && last_updated_age_secs.unwrap_or(999) <= 180
+            })
+            .unwrap_or(false);
+        let effective_status = if let Some(ref rep) = latest_report {
+            if rep.agent_status == "STOPPED" || rep.agent_status == "DISCONNECTED" {
+                rep.agent_status.clone()
+            } else if is_live_online {
+                rep.agent_status.clone()
+            } else {
+                "MONITOR_OFFLINE".to_string()
+            }
+        } else {
+            "MONITOR_OFFLINE".to_string()
+        };
+
+        Ok(crate::models::AgentMonitorDashboard {
+            effective_status,
+            is_live_online,
+            last_updated_age_secs,
+            total_reports: total_reports as usize,
+            latest_report,
+            recent_reports,
+        })
     }
 }
 
