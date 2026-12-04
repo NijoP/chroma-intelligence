@@ -1947,6 +1947,32 @@ fn eval_base_colour_model_prob(history: &[char], code: &str) -> f64 {
             let r = sub.iter().filter(|&&c| c == 'R').count() as f64;
             (r + 5.0) / (sub.len() as f64 + 10.0)
         }
+        "C100" => {
+            let sub = &history[n.saturating_sub(100)..];
+            let r = sub.iter().filter(|&&c| c == 'R').count() as f64;
+            (r + 10.0) / (sub.len() as f64 + 20.0)
+        }
+        "C200" => {
+            let sub = &history[n.saturating_sub(200)..];
+            let r = sub.iter().filter(|&&c| c == 'R').count() as f64;
+            (r + 20.0) / (sub.len() as f64 + 40.0)
+        }
+        "D_098" => {
+            let mut rw = 10.0f64;
+            let mut tw = 20.0f64;
+            let mut wt = 1.0f64;
+            for &c in history.iter().rev() {
+                tw += wt;
+                if c == 'R' {
+                    rw += wt;
+                }
+                wt *= 0.98;
+                if wt < 1e-6 {
+                    break;
+                }
+            }
+            rw / tw
+        }
         "D" => {
             // EWMA (lambda = 0.95) with Beta(5, 5) regularization
             let mut rw = 5.0f64;
@@ -2077,6 +2103,10 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
     let mut adaptive_actual_hit_sum = 0.0f64;
     let mut adaptive_diffs = Vec::new();
 
+    // Online MWU / Hedge weights over [B, C50, C100, C200, D_098, E]
+    let mwu_codes = ["B", "C50", "C100", "C200", "D_098", "E"];
+    let mut mwu_w = [1.0f64 / 6.0; 6];
+
     let oos_count = n.saturating_sub(warmup);
     if n > warmup {
         for t in warmup..n {
@@ -2112,8 +2142,30 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
             for j in 0..9 {
                 step_probs[j] = eval_base_colour_model_prob(hist, eval_codes[j]);
             }
-            let raw_h: f64 = (1..=8).map(|j| weights_h[j - 1] * step_probs[j]).sum::<f64>() / w_tot.max(1e-9);
-            step_probs[9] = 0.92 * 0.50 + 0.08 * raw_h;
+            let mwu_preds: Vec<f64> = mwu_codes
+                .iter()
+                .map(|c| eval_base_colour_model_prob(hist, c))
+                .collect();
+            let raw_h: f64 = mwu_w
+                .iter()
+                .zip(mwu_preds.iter())
+                .map(|(w, p)| w * p)
+                .sum::<f64>();
+            step_probs[9] = 0.90 * 0.50 + 0.10 * raw_h;
+
+            // Update MWU weights strictly AFTER computing step_probs[9]
+            let mut mwu_sum = 0.0f64;
+            for (j, &pj) in mwu_preds.iter().enumerate() {
+                let p_act = if actual_r { pj } else { 1.0 - pj };
+                let loss = -(p_act.max(1e-6)).ln();
+                mwu_w[j] *= (-0.25 * loss).exp();
+                mwu_sum += mwu_w[j];
+            }
+            if mwu_sum > 1e-12 {
+                for w in mwu_w.iter_mut() {
+                    *w /= mwu_sum;
+                }
+            }
 
             // Evaluate causal Adaptive Champion BEFORE seeing seq[t]
             let champ_pr = step_probs[best_causal_idx].clamp(0.01, 0.99);
@@ -2158,8 +2210,16 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
         final_w_h[j - 1] = w;
         final_w_tot += w;
     }
-    let final_raw_h: f64 = (1..=8).map(|j| final_w_h[j - 1] * cur_probs[j]).sum::<f64>() / final_w_tot.max(1e-9);
-    cur_probs[9] = 0.92 * 0.50 + 0.08 * final_raw_h;
+    let final_mwu_preds: Vec<f64> = mwu_codes
+        .iter()
+        .map(|c| eval_base_colour_model_prob(&seq, c))
+        .collect();
+    let final_raw_h: f64 = mwu_w
+        .iter()
+        .zip(final_mwu_preds.iter())
+        .map(|(w, p)| w * p)
+        .sum::<f64>();
+    cur_probs[9] = 0.90 * 0.50 + 0.10 * final_raw_h;
 
     // Select champion among 1..=9 strictly by lowest walk-forward OOS Brier (or EWMA D when oos_count < 5)
     let selected_idx = if oos_count >= 5 {
