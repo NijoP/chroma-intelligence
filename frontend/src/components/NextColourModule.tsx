@@ -34,6 +34,7 @@ import {
 } from "../types";
 import { useChromaData, useChromaLiveClock } from "../context/ChromaSyncContext";
 import { NextColourResearchPanels } from "./NextColourResearchPanels";
+import { LiveKnowledgeGraph } from "./LiveKnowledgeGraph";
 
 interface NextColourModuleProps {
   countdown: number | null;
@@ -748,6 +749,8 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
             </div>
           </div>
         )}
+
+        {!isNoLiveData && <LiveKnowledgeGraph forecast={forecast} />}
 
         {/* 3 Prominent Colour Probability Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono">
