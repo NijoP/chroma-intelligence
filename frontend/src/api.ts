@@ -323,3 +323,27 @@ export async function fetchAgentMonitorDashboard(): Promise<import("./types").Ag
   if (!res.ok) throw new Error(`Failed to fetch agent monitor dashboard: ${res.statusText}`);
   return res.json();
 }
+
+export async function fetchDryRunStatus(): Promise<import("./types").DryRunSessionReport | null> {
+  const res = await fetch(`${BASE_URL}/dry-run`);
+  if (!res.ok) throw new Error(`Failed to fetch dry-run status: ${res.statusText}`);
+  const data = await res.json();
+  return data.session ?? null;
+}
+
+export async function controlDryRun(
+  action: "START" | "STOP" | "COMPLETE",
+  durationMinutes?: number
+): Promise<import("./types").DryRunSessionReport | null> {
+  const res = await fetch(`${BASE_URL}/dry-run/control`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action,
+      duration_minutes: durationMinutes,
+    }),
+  });
+  if (!res.ok) throw new Error(`Failed dry-run control: ${res.statusText}`);
+  const data = await res.json();
+  return data.session ?? null;
+}

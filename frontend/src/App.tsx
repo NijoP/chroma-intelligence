@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ConfigLogsModule } from "./components/ConfigLogsModule";
 import { DataIntegrityModule } from "./components/DataIntegrityModule";
+import { DryRunPanel } from "./components/DryRunPanel";
 import { FairnessModule } from "./components/FairnessModule";
 import { HistoricalModule } from "./components/HistoricalModule";
 import { IntelligenceMemoryModule } from "./components/IntelligenceMemoryModule";
@@ -169,13 +170,57 @@ const AppShell: React.FC = () => {
 
       <AuthoritativeSyncBar />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-4">
+        {/* Contextual sub-view pills for grouped sections */}
+        {(activeTab === "forecast" || activeTab === "live") && (
+          <div className="flex flex-wrap gap-2 text-xs font-mono">
+            <button onClick={() => setActiveTab("forecast")} className={`px-3 py-1 rounded border ${activeTab === "forecast" ? "bg-emerald-950/60 text-emerald-300 border-emerald-700" : "bg-slate-900 text-slate-400 border-slate-800"}`}>
+              Next Colour &amp; Digit Intelligence
+            </button>
+            <button onClick={() => setActiveTab("live")} className={`px-3 py-1 rounded border ${activeTab === "live" ? "bg-emerald-950/60 text-emerald-300 border-emerald-700" : "bg-slate-900 text-slate-400 border-slate-800"}`}>
+              Live Monitor
+            </button>
+          </div>
+        )}
+        {(activeTab === "stats" || activeTab === "history" || activeTab === "rea") && (
+          <div className="flex flex-wrap gap-2 text-xs font-mono">
+            <button onClick={() => setActiveTab("stats")} className={`px-3 py-1 rounded border ${activeTab === "stats" ? "bg-amber-950/60 text-amber-300 border-amber-700" : "bg-slate-900 text-slate-400 border-slate-800"}`}>
+              Statistical Analytics
+            </button>
+            <button onClick={() => setActiveTab("history")} className={`px-3 py-1 rounded border ${activeTab === "history" ? "bg-amber-950/60 text-amber-300 border-amber-700" : "bg-slate-900 text-slate-400 border-slate-800"}`}>
+              Historical Records
+            </button>
+            <button onClick={() => setActiveTab("rea")} className={`px-3 py-1 rounded border ${activeTab === "rea" ? "bg-amber-950/60 text-amber-300 border-amber-700" : "bg-slate-900 text-slate-400 border-slate-800"}`}>
+              REA Explorer
+            </button>
+          </div>
+        )}
+        {(activeTab === "integrity" || activeTab === "diagnostics" || activeTab === "fairness" || activeTab === "config") && (
+          <div className="flex flex-wrap gap-2 text-xs font-mono">
+            <button onClick={() => setActiveTab("integrity")} className={`px-3 py-1 rounded border ${activeTab === "integrity" ? "bg-rose-950/60 text-rose-300 border-rose-700" : "bg-slate-900 text-slate-400 border-slate-800"}`}>
+              Integrity Audit
+            </button>
+            <button onClick={() => setActiveTab("diagnostics")} className={`px-3 py-1 rounded border ${activeTab === "diagnostics" ? "bg-rose-950/60 text-rose-300 border-rose-700" : "bg-slate-900 text-slate-400 border-slate-800"}`}>
+              Bridge Diagnostics
+            </button>
+            <button onClick={() => setActiveTab("fairness")} className={`px-3 py-1 rounded border ${activeTab === "fairness" ? "bg-rose-950/60 text-rose-300 border-rose-700" : "bg-slate-900 text-slate-400 border-slate-800"}`}>
+              Fairness Verification
+            </button>
+            <button onClick={() => setActiveTab("config")} className={`px-3 py-1 rounded border ${activeTab === "config" ? "bg-rose-950/60 text-rose-300 border-rose-700" : "bg-slate-900 text-slate-400 border-slate-800"}`}>
+              Config &amp; Logs
+            </button>
+          </div>
+        )}
+
         {activeTab === "overview" && (
-          <OverviewModule
-            stats={stats}
-            recentRounds={rounds}
-            setActiveTab={setActiveTab}
-          />
+          <div className="space-y-6">
+            <DryRunPanel />
+            <OverviewModule
+              stats={stats}
+              recentRounds={rounds}
+              setActiveTab={setActiveTab}
+            />
+          </div>
         )}
 
         {activeTab === "live" && (

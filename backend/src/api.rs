@@ -897,6 +897,15 @@ pub async fn browser_sync_handler(
     // 2. Delegate to Authoritative Round State Service
     match state.round_state.handle_observation_event(&sync_event, &state.db, &state.broadcast_tx) {
         Ok(r_state) => {
+            let is_bg = payload
+                .raw_data
+                .as_ref()
+                .and_then(|v| v.get("tab_visibility"))
+                .and_then(|v| v.as_str())
+                == Some("hidden");
+            let is_dup = sync_event.event_name == "ROUND_SETTLED"
+                && r_state.last_processed_event_id.as_deref() == Some("DUPLICATE");
+            let _ = state.db.record_dry_run_telemetry(latency_ms, is_dup, is_bg);
             let _ = state.db.insert_observation_event(&sync_event);
             let measured_duration = state.db.get_measured_round_duration_secs();
             let telemetry = ConnectionTelemetry {
@@ -1235,6 +1244,35 @@ pub async fn get_agent_monitor_reports_handler(
 ) -> impl IntoResponse {
     match state.db.get_agent_monitor_dashboard(15) {
         Ok(dash) => (StatusCode::OK, Json(dash)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// GET /api/dry-run
+pub async fn get_dry_run_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    match state.db.get_dry_run_status() {
+        Ok(session) => (StatusCode::OK, Json(json!({ "session": session }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// POST /api/dry-run/control
+pub async fn control_dry_run_handler(
+    State(state): State<AppState>,
+    Json(req): Json<crate::models::DryRunControlRequest>,
+) -> impl IntoResponse {
+    match state.db.control_dry_run_session(&req.action, req.duration_minutes) {
+        Ok(session) => (StatusCode::OK, Json(json!({ "session": session }))).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

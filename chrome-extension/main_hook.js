@@ -81,6 +81,7 @@
               ? payload.digit
               : undefined,
           color: payload.color || undefined,
+          visibility: payload.visibility || undefined,
           frame_origin: location.origin,
           frame_url: redactUrl(location.href),
           is_iframe: isIframe,
@@ -541,5 +542,48 @@
         frame_host: location.hostname,
       },
     });
+
+    // Track tab visibility honestly without fabricating observations
+    document.addEventListener("visibilitychange", () => {
+      postToRelay("BRIDGE_VISIBILITY", {
+        round_id: "VISIBILITY",
+        visibility: document.visibilityState,
+        raw_data: { visibility: document.visibilityState, is_iframe: isIframe },
+      });
+    });
+
+    // Event-driven MutationObserver inside the JILI game iframe (debounced, zero high-freq polling)
+    if (isIframe && typeof MutationObserver !== "undefined") {
+      let mutTimer = null;
+      let lastDomSig = "";
+      const inspectDom = () => {
+        try {
+          const text = (document.body && document.body.innerText) || "";
+          const ridMatch = text.match(/\b(376\d{12})\b/);
+          if (!ridMatch) return;
+          const roundId = ridMatch[1];
+          const sig = `${roundId}:${text.slice(0, 120)}`;
+          if (sig === lastDomSig) return;
+          lastDomSig = sig;
+          postToRelay("BRIDGE_PROBE", {
+            round_id: roundId,
+            raw_data: { transport: "mutation-observer", frame_host: location.hostname },
+          });
+        } catch (_) {}
+      };
+      const startObserver = () => {
+        if (!document.body) return;
+        const obs = new MutationObserver(() => {
+          if (mutTimer) clearTimeout(mutTimer);
+          mutTimer = setTimeout(inspectDom, 250);
+        });
+        obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+      };
+      if (document.body) {
+        startObserver();
+      } else {
+        document.addEventListener("DOMContentLoaded", startObserver, { once: true });
+      }
+    }
   }
 })();

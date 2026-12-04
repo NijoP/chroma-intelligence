@@ -1615,3 +1615,46 @@ pub struct AgentMonitorDashboard {
     pub latest_report: Option<AgentMonitorReport>,
     pub recent_reports: Vec<AgentMonitorReport>,
 }
+
+// ==========================================
+// 1-2 Hour Dry-Run Research & Pipeline Validation Session
+// ==========================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryRunSessionReport {
+    pub id: String,
+    pub status: String, // "ACTIVE" | "COMPLETED" | "STOPPED"
+    pub started_at: i64,
+    pub target_duration_secs: i64,
+    pub elapsed_secs: i64,
+    pub remaining_secs: i64,
+    pub completed_at: Option<i64>,
+    pub verified_obs_collected: usize,
+    pub predictions_generated: usize,
+    pub predictions_settled: usize,
+    pub data_completeness_pct: f64,
+    pub duplicate_events_count: i64,
+    pub missing_rounds_estimated: usize,
+    pub avg_ingestion_latency_ms: f64,
+    pub max_ingestion_latency_ms: i64,
+    pub background_tab_events: i64,
+    pub feed_uptime_pct: f64,
+    pub colour_accuracy: f64,
+    pub colour_ci_lower: f64,
+    pub colour_ci_upper: f64,
+    pub digit_top1_accuracy: f64,
+    pub digit_top3_accuracy: f64,
+    pub digit_ci_lower: f64,
+    pub digit_ci_upper: f64,
+    pub baseline_colour_acc: f64,
+    pub baseline_digit_acc: f64,
+    pub disclaimer: String,
+    pub identified_notes: Vec<String>,
+    pub recommended_improvements: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryRunControlRequest {
+    pub action: String, // "START" | "STOP" | "COMPLETE"
+    pub duration_minutes: Option<i64>,
+}

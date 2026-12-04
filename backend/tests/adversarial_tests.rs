@@ -1558,3 +1558,53 @@ async fn reqwest_free_post(addr: SocketAddr, path: &str, body: &Value, key: &str
     let raw_str = String::from_utf8_lossy(&raw);
     raw_str.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse::<u16>().unwrap()
 }
+
+#[tokio::test]
+async fn adv_17_dry_run_lifecycle_and_telemetry() {
+    let (addr, _state) = spawn_test_server().await;
+
+    let (st_start, d_start) = send_http(
+        addr,
+        "POST",
+        "/api/dry-run/control",
+        Some(json!({ "action": "START", "duration_minutes": 120 })),
+    )
+    .await;
+    assert_eq!(st_start, 200);
+    assert_eq!(d_start["session"]["status"], "ACTIVE");
+    assert_eq!(d_start["session"]["target_duration_secs"], 7200);
+
+    // Send a background-tab observation event
+    let (st_obs, _) = send_http(
+        addr,
+        "POST",
+        "/api/observation/sync",
+        Some(json!({
+            "event_name": "ROUND_SETTLED",
+            "round_id": "376150000000001",
+            "digit": 4,
+            "raw_data": {
+                "origin": "https://wbgame.prospernest888.com",
+                "tab_visibility": "hidden"
+            },
+            "client_ts": chrono::Utc::now().timestamp_millis() - 50
+        })),
+    )
+    .await;
+    assert_eq!(st_obs, 200);
+
+    let (st_get, d_now) = send_http(addr, "GET", "/api/dry-run", None).await;
+    assert_eq!(st_get, 200);
+    assert_eq!(d_now["session"]["verified_obs_collected"], 1);
+    assert_eq!(d_now["session"]["background_tab_events"], 1);
+
+    let (st_comp, d_comp) = send_http(
+        addr,
+        "POST",
+        "/api/dry-run/control",
+        Some(json!({ "action": "COMPLETE" })),
+    )
+    .await;
+    assert_eq!(st_comp, 200);
+    assert_eq!(d_comp["session"]["status"], "COMPLETED");
+}

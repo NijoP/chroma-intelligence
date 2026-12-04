@@ -33,19 +33,19 @@ export const Navbar: React.FC<NavbarProps> = ({
   roundState,
 }) => {
   const { liveFeedStatus, observationAgeSecs } = useChromaLiveClock();
-  const navItems: { id: ModuleTab; label: string; icon: React.ReactNode; letter: string }[] = [
-    { id: "overview", label: "Overview", icon: <Activity className="w-4 h-4" />, letter: "A" },
-    { id: "live", label: "Live Monitor", icon: <Radio className="w-4 h-4" />, letter: "B" },
-    { id: "forecast", label: "Next Colour Intelligence", icon: <Sparkles className="w-4 h-4 text-emerald-400" />, letter: "NC" },
-    { id: "memory", label: "Intelligence Memory", icon: <Brain className="w-4 h-4 text-purple-400" />, letter: "M" },
-    { id: "diagnostics", label: "Diagnostics & Bridge", icon: <Activity className="w-4 h-4 text-cyan-400" />, letter: "DG" },
-    { id: "history", label: "Historical Records", icon: <History className="w-4 h-4" />, letter: "C" },
-    { id: "stats", label: "Statistical Analytics", icon: <BarChart3 className="w-4 h-4" />, letter: "D" },
-    { id: "models", label: "Model Research Lab", icon: <FlaskConical className="w-4 h-4" />, letter: "E" },
-    { id: "fairness", label: "Fairness Verification", icon: <ShieldCheck className="w-4 h-4" />, letter: "F" },
-    { id: "rea", label: "REA Explorer", icon: <FileSearch className="w-4 h-4" />, letter: "G" },
-    { id: "integrity", label: "Data Integrity & Audit", icon: <Database className="w-4 h-4" />, letter: "H" },
-    { id: "config", label: "Config & Logs", icon: <Settings className="w-4 h-4" />, letter: "I" },
+  const navItems: {
+    id: ModuleTab;
+    label: string;
+    icon: React.ReactNode;
+    letter: string;
+    group: ModuleTab[];
+  }[] = [
+    { id: "overview", label: "Overview", icon: <Activity className="w-4 h-4" />, letter: "1", group: ["overview"] },
+    { id: "forecast", label: "Live Intelligence", icon: <Sparkles className="w-4 h-4 text-emerald-400" />, letter: "2", group: ["forecast", "live"] },
+    { id: "models", label: "Prediction Lab", icon: <FlaskConical className="w-4 h-4 text-cyan-400" />, letter: "3", group: ["models"] },
+    { id: "stats", label: "Statistical Research", icon: <BarChart3 className="w-4 h-4 text-amber-400" />, letter: "4", group: ["stats", "history", "rea"] },
+    { id: "memory", label: "Validation", icon: <ShieldCheck className="w-4 h-4 text-purple-400" />, letter: "5", group: ["memory"] },
+    { id: "integrity", label: "Data Integrity", icon: <Database className="w-4 h-4 text-rose-400" />, letter: "6", group: ["integrity", "diagnostics", "fairness", "config"] },
   ];
 
   return (
@@ -148,10 +148,10 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </div>
 
-        {/* Tab Navigation Row */}
-        <nav className="flex space-x-1 overflow-x-auto pb-2 scrollbar-none">
+        {/* 6-Section Mobile-First Tab Navigation Row */}
+        <nav className="grid grid-cols-3 sm:flex sm:space-x-1.5 gap-1 sm:gap-0 pb-2 overflow-x-auto scrollbar-none">
           {navItems.map((item) => {
-            const isActive = activeTab === item.id;
+            const isActive = item.group.includes(activeTab);
             return (
               <button
                 key={item.id}

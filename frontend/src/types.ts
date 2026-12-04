@@ -1136,6 +1136,38 @@ export interface AgentMonitorDashboard {
   recent_reports: AgentMonitorReport[];
 }
 
+export interface DryRunSessionReport {
+  id: string;
+  status: string;
+  started_at: number;
+  target_duration_secs: number;
+  elapsed_secs: number;
+  remaining_secs: number;
+  completed_at: number | null;
+  verified_obs_collected: number;
+  predictions_generated: number;
+  predictions_settled: number;
+  data_completeness_pct: number;
+  duplicate_events_count: number;
+  missing_rounds_estimated: number;
+  avg_ingestion_latency_ms: number;
+  max_ingestion_latency_ms: number;
+  background_tab_events: number;
+  feed_uptime_pct: number;
+  colour_accuracy: number;
+  colour_ci_lower: number;
+  colour_ci_upper: number;
+  digit_top1_accuracy: number;
+  digit_top3_accuracy: number;
+  digit_ci_lower: number;
+  digit_ci_upper: number;
+  baseline_colour_acc: number;
+  baseline_digit_acc: number;
+  disclaimer: string;
+  identified_notes: string[];
+  recommended_improvements: string[];
+}
+
 export interface AiModelRegistryRow {
   id: string;
   provider: string;

@@ -19,7 +19,6 @@
           payload: msg,
         },
         function () {
-          // Ignore chrome.runtime.lastError during page unload or service worker sleep
           void chrome.runtime.lastError;
         }
       );

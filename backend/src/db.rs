@@ -455,6 +455,31 @@ impl Database {
             )?;
         }
 
+        // Migration 11: Configurable 1-2 Hour Dry-Run Research Sessions
+        if !applied_versions.contains(&11) {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS dry_run_sessions (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    started_at INTEGER NOT NULL,
+                    target_duration_secs INTEGER NOT NULL,
+                    completed_at INTEGER,
+                    starting_obs_count INTEGER NOT NULL DEFAULT 0,
+                    starting_snapshot_count INTEGER NOT NULL DEFAULT 0,
+                    duplicate_events_count INTEGER NOT NULL DEFAULT 0,
+                    latency_sum_ms INTEGER NOT NULL DEFAULT 0,
+                    latency_count INTEGER NOT NULL DEFAULT 0,
+                    max_latency_ms INTEGER NOT NULL DEFAULT 0,
+                    background_events_count INTEGER NOT NULL DEFAULT 0
+                );"
+            )?;
+            let now = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (11, ?1, 'Configurable 1-2 Hour Dry-Run Research Sessions Table')",
+                params![now],
+            )?;
+        }
+
         Ok(())
     }
 
@@ -2869,6 +2894,218 @@ impl Database {
             latest_report,
             recent_reports,
         })
+    }
+
+    // ==========================================
+    // 1-2 Hour Dry-Run Research Session CRUD
+    // ==========================================
+
+    pub fn start_dry_run_session(&self, duration_minutes: i64) -> Result<crate::models::DryRunSessionReport> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "UPDATE dry_run_sessions SET status = 'STOPPED', completed_at = COALESCE(completed_at, ?1) WHERE status = 'ACTIVE'",
+            params![now],
+        )?;
+        let obs_cnt: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM rounds WHERE data_partition = 'LIVE_WEB_OBSERVED'",
+            [],
+            |r| r.get(0),
+        )?;
+        let snap_cnt: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM prediction_snapshots",
+            [],
+            |r| r.get(0),
+        )?;
+        let mins = duration_minutes.clamp(60, 120);
+        let id = format!("DRYRUN_{}", now);
+        conn.execute(
+            "INSERT INTO dry_run_sessions (
+                id, status, started_at, target_duration_secs, starting_obs_count, starting_snapshot_count
+             ) VALUES (?1, 'ACTIVE', ?2, ?3, ?4, ?5)",
+            params![id, now, mins * 60, obs_cnt, snap_cnt],
+        )?;
+        drop(conn);
+        Ok(self.get_dry_run_status()?.unwrap())
+    }
+
+    pub fn control_dry_run_session(&self, action: &str, duration_minutes: Option<i64>) -> Result<Option<crate::models::DryRunSessionReport>> {
+        match action.to_uppercase().as_str() {
+            "START" => Ok(Some(self.start_dry_run_session(duration_minutes.unwrap_or(120))?)),
+            "STOP" | "COMPLETE" => {
+                let conn = self.conn.lock().unwrap();
+                let now = chrono::Utc::now().timestamp_millis();
+                let new_status = if action.eq_ignore_ascii_case("COMPLETE") { "COMPLETED" } else { "STOPPED" };
+                conn.execute(
+                    "UPDATE dry_run_sessions SET status = ?1, completed_at = COALESCE(completed_at, ?2) WHERE status = 'ACTIVE'",
+                    params![new_status, now],
+                )?;
+                drop(conn);
+                self.get_dry_run_status()
+            }
+            _ => self.get_dry_run_status(),
+        }
+    }
+
+    pub fn record_dry_run_telemetry(&self, latency_ms: Option<i64>, is_dup: bool, is_bg: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let lat = latency_ms.unwrap_or(0).clamp(0, 60_000);
+        let lat_inc = if latency_ms.is_some() { 1_i64 } else { 0_i64 };
+        let dup_inc = if is_dup { 1_i64 } else { 0_i64 };
+        let bg_inc = if is_bg { 1_i64 } else { 0_i64 };
+        conn.execute(
+            "UPDATE dry_run_sessions
+             SET duplicate_events_count = duplicate_events_count + ?1,
+                 latency_sum_ms = latency_sum_ms + ?2,
+                 latency_count = latency_count + ?3,
+                 max_latency_ms = MAX(max_latency_ms, ?2),
+                 background_events_count = background_events_count + ?4
+             WHERE status = 'ACTIVE'",
+            params![dup_inc, lat, lat_inc, bg_inc],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_dry_run_status(&self) -> Result<Option<crate::models::DryRunSessionReport>> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let row: Option<(String, String, i64, i64, Option<i64>, i64, i64, i64, i64, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT id, status, started_at, target_duration_secs, completed_at,
+                        starting_obs_count, starting_snapshot_count, duplicate_events_count,
+                        latency_sum_ms, latency_count, max_latency_ms, background_events_count
+                 FROM dry_run_sessions
+                 ORDER BY started_at DESC
+                 LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?)),
+            )
+            .ok();
+
+        let Some((id, mut status, started_at, target_secs, mut completed_at, _start_obs, _start_snap, dup_cnt, lat_sum, lat_cnt, max_lat, bg_cnt)) = row else {
+            return Ok(None);
+        };
+
+        let end_ref = completed_at.unwrap_or(now);
+        let elapsed_secs = ((end_ref - started_at) / 1000).max(0);
+        if status == "ACTIVE" && elapsed_secs >= target_secs {
+            status = "COMPLETED".to_string();
+            completed_at = Some(now);
+            let _ = conn.execute(
+                "UPDATE dry_run_sessions SET status = 'COMPLETED', completed_at = ?1 WHERE id = ?2",
+                params![now, id],
+            );
+        }
+        let remaining_secs = (target_secs - elapsed_secs).max(0);
+
+        let verified_obs_collected = conn.query_row(
+            "SELECT COUNT(*) FROM rounds WHERE data_partition = 'LIVE_WEB_OBSERVED' AND observation_ts >= ?1",
+            params![started_at],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+
+        let mut stmt = conn.prepare(
+            "SELECT status, leading_color, actual_color, predicted_digit, actual_digit, digit_outcome
+             FROM prediction_snapshots
+             WHERE creation_ts >= ?1",
+        )?;
+        let snap_rows = stmt.query_map(params![started_at], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<i32>>(3)?,
+                r.get::<_, Option<i32>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+            ))
+        })?;
+        let mut pred_gen = 0usize;
+        let mut pred_settled = 0usize;
+        let mut col_ok = 0usize;
+        let mut col_tot = 0usize;
+        let mut dig_top1 = 0usize;
+        let mut dig_top3 = 0usize;
+        let mut dig_tot = 0usize;
+        for sr in snap_rows.flatten() {
+            pred_gen += 1;
+            if sr.0 == "SETTLED" {
+                pred_settled += 1;
+                if let Some(ref ac) = sr.2 {
+                    if sr.1 == "RED" || sr.1 == "GREEN" {
+                        col_tot += 1;
+                        if ac.contains(&sr.1) { col_ok += 1; }
+                    }
+                }
+                if let (Some(pd), Some(ad)) = (sr.3, sr.4) {
+                    dig_tot += 1;
+                    if pd == ad { dig_top1 += 1; }
+                    if pd == ad || sr.5.as_deref() == Some("TOP3_HIT") {
+                        dig_top3 += 1;
+                    }
+                }
+            }
+        }
+
+        let wilson = |k: usize, n: usize| -> (f64, f64) {
+            if n == 0 { return (0.0, 1.0); }
+            let z = 1.96f64;
+            let p = k as f64 / n as f64;
+            let nf = n as f64;
+            let d = 1.0 + z * z / nf;
+            let c = (p + z * z / (2.0 * nf)) / d;
+            let h = (z * ((p * (1.0 - p) + z * z / (4.0 * nf)) / nf).sqrt()) / d;
+            ((c - h).max(0.0), (c + h).min(1.0))
+        };
+
+        let (c_lo, c_hi) = wilson(col_ok, col_tot);
+        let (d_lo, d_hi) = wilson(dig_top1, dig_tot);
+        let expected_rounds = ((elapsed_secs.max(22) as f64) / 21.5).round().max(1.0);
+        let completeness = ((verified_obs_collected as f64 / expected_rounds) * 100.0).min(100.0);
+        let missing_est = (expected_rounds as usize).saturating_sub(verified_obs_collected);
+        let avg_lat = if lat_cnt > 0 { lat_sum as f64 / lat_cnt as f64 } else { 0.0 };
+
+        let mut notes = vec![
+            format!("Collected {} verified live rounds over {}s (completeness ~{:.1}%).", verified_obs_collected, elapsed_secs, completeness),
+            format!("Recorded {} background-tab events and {} duplicate event rejections.", bg_cnt, dup_cnt),
+        ];
+        if missing_est > 5 && elapsed_secs > 120 {
+            notes.push(format!("Estimated {} round gaps detected (tab sleep, network pause, or inactive session).", missing_est));
+        }
+
+        Ok(Some(crate::models::DryRunSessionReport {
+            id,
+            status,
+            started_at,
+            target_duration_secs: target_secs,
+            elapsed_secs,
+            remaining_secs,
+            completed_at,
+            verified_obs_collected,
+            predictions_generated: pred_gen,
+            predictions_settled: pred_settled,
+            data_completeness_pct: completeness,
+            duplicate_events_count: dup_cnt,
+            missing_rounds_estimated: missing_est,
+            avg_ingestion_latency_ms: avg_lat,
+            max_ingestion_latency_ms: max_lat,
+            background_tab_events: bg_cnt,
+            feed_uptime_pct: completeness,
+            colour_accuracy: if col_tot > 0 { col_ok as f64 / col_tot as f64 } else { 0.0 },
+            colour_ci_lower: c_lo,
+            colour_ci_upper: c_hi,
+            digit_top1_accuracy: if dig_tot > 0 { dig_top1 as f64 / dig_tot as f64 } else { 0.0 },
+            digit_top3_accuracy: if dig_tot > 0 { dig_top3 as f64 / dig_tot as f64 } else { 0.0 },
+            digit_ci_lower: d_lo,
+            digit_ci_upper: d_hi,
+            baseline_colour_acc: 0.50,
+            baseline_digit_acc: 0.10,
+            disclaimer: "This 1-2 hour dry-run validates data-pipeline reliability and system integrity, NOT predictive edge.".to_string(),
+            identified_notes: notes,
+            recommended_improvements: vec![
+                "Keep Chrome power-saving / tab-discard disabled on the authorized 1xBet tab during dry-run sessions.".to_string(),
+                "Evaluate long-horizon (>=500 rounds) prospective Brier Skill Score before promoting any model parameter changes.".to_string(),
+            ],
+        }))
     }
 }
 
