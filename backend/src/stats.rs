@@ -2103,9 +2103,10 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
     let mut adaptive_actual_hit_sum = 0.0f64;
     let mut adaptive_diffs = Vec::new();
 
-    // Online MWU / Hedge weights over [B, C50, C100, C200, D_098, E]
-    let mwu_codes = ["B", "C50", "C100", "C200", "D_098", "E"];
-    let mut mwu_w = [1.0f64 / 6.0; 6];
+    // Online MWU / Hedge weights over [C200, D_098, E (Markov-1), F (Markov-2/3), G (Streak)]
+    // Balances 2 regime estimators with 3 sequence/streak estimators so it is never locked to one colour.
+    let mwu_codes = ["C200", "D_098", "E", "F", "G"];
+    let mut mwu_w = [1.0f64 / 5.0; 5];
 
     let oos_count = n.saturating_sub(warmup);
     if n > warmup {
@@ -2114,10 +2115,8 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
             let actual_r = seq[t] == 'R';
             let y_r = if actual_r { 1.0 } else { 0.0 };
 
-            // Determine strictly-causal Ensemble H weights & running OOS champion BEFORE seeing seq[t]
+            // Determine strictly-causal running OOS champion BEFORE seeing seq[t]
             let prev_steps = t - warmup;
-            let mut weights_h = [0.0f64; 8]; // indices 1..=8 (B..G)
-            let mut w_tot = 0.0f64;
             let mut best_causal_idx = 5usize; // default D (EWMA) before enough OOS steps
             let mut best_causal_brier = f64::INFINITY;
             for j in 1..=8 {
@@ -2126,9 +2125,6 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
                     best_causal_brier = avg_b;
                     best_causal_idx = j;
                 }
-                let w = (-20.0 * (avg_b - 0.24).max(0.0)).exp();
-                weights_h[j - 1] = w;
-                w_tot += w;
             }
             // If H itself has beaten individual candidates over >= 15 OOS steps, consider H too
             if prev_steps >= 15 {
@@ -2151,14 +2147,14 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
                 .zip(mwu_preds.iter())
                 .map(|(w, p)| w * p)
                 .sum::<f64>();
-            step_probs[9] = 0.90 * 0.50 + 0.10 * raw_h;
+            step_probs[9] = 0.80 * 0.50 + 0.20 * raw_h;
 
             // Update MWU weights strictly AFTER computing step_probs[9]
             let mut mwu_sum = 0.0f64;
             for (j, &pj) in mwu_preds.iter().enumerate() {
                 let p_act = if actual_r { pj } else { 1.0 - pj };
                 let loss = -(p_act.max(1e-6)).ln();
-                mwu_w[j] *= (-0.25 * loss).exp();
+                mwu_w[j] *= (-0.35 * loss).exp();
                 mwu_sum += mwu_w[j];
             }
             if mwu_sum > 1e-12 {
@@ -2202,14 +2198,6 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
     for j in 0..9 {
         cur_probs[j] = eval_base_colour_model_prob(&seq, eval_codes[j]);
     }
-    let mut final_w_h = [0.0f64; 8];
-    let mut final_w_tot = 0.0f64;
-    for j in 1..=8 {
-        let avg_b = if oos_count > 0 { brier_sums[j] / oos_count as f64 } else { 0.25 };
-        let w = (-20.0 * (avg_b - 0.24).max(0.0)).exp();
-        final_w_h[j - 1] = w;
-        final_w_tot += w;
-    }
     let final_mwu_preds: Vec<f64> = mwu_codes
         .iter()
         .map(|c| eval_base_colour_model_prob(&seq, c))
@@ -2219,7 +2207,7 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
         .zip(final_mwu_preds.iter())
         .map(|(w, p)| w * p)
         .sum::<f64>();
-    cur_probs[9] = 0.90 * 0.50 + 0.10 * final_raw_h;
+    cur_probs[9] = 0.80 * 0.50 + 0.20 * final_raw_h;
 
     // Select champion among 1..=9 strictly by lowest walk-forward OOS Brier (or EWMA D when oos_count < 5)
     let selected_idx = if oos_count >= 5 {

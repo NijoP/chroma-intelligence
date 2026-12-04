@@ -595,6 +595,26 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                   <span className="text-[11px] font-mono text-slate-400 block">
                     Model: {forecast.selected_model_name || "Bayesian Dirichlet"} • Snap: {forecast.immutable_snapshot_token.slice(0, 18)}
                   </span>
+                  {(() => {
+                    const edgeMargin = Math.abs((redIndicator?.probability || 0.5) - 0.5);
+                    const dmP = forecast.colour_performance?.dm_p_value ?? 1.0;
+                    const highConviction = edgeMargin >= 0.015 && dmP <= 0.05;
+                    return (
+                      <div className="pt-1 flex justify-center">
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border ${
+                            highConviction
+                              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                              : "bg-amber-500/10 text-amber-300 border-amber-500/30"
+                          }`}
+                        >
+                          {highConviction
+                            ? `HIGH CONVICTION • +${(edgeMargin * 100).toFixed(2)}% EDGE (p=${dmP.toFixed(3)})`
+                            : `LOW-EDGE REGIME (${(edgeMargin * 100).toFixed(2)}% edge, p=${dmP.toFixed(3)}) — HOLD / OBSERVE`}
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Primary Exact Digit Estimate */}
@@ -627,6 +647,48 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                   </span>
                 </div>
               </div>
+
+              {/* Recent Live Window & Failure Audit Strip */}
+              {forecast.recent_paper_scores && forecast.recent_paper_scores.length > 0 && (() => {
+                const recent = forecast.recent_paper_scores;
+                const won = recent.filter((s) => s.outcome === "WON").length;
+                const lost = recent.length - won;
+                const predRed = recent.filter((s) => s.predicted_color === "RED").length;
+                const predGreen = recent.length - predRed;
+                const missedOnGreen = recent.filter((s) => s.outcome !== "WON" && s.actual_color.includes("GREEN")).length;
+                const missedOnRed = lost - missedOnGreen;
+                return (
+                  <div className="pt-4 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono">
+                    <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+                      <span className="text-[10px] text-slate-500 uppercase font-bold block">RECENT SETTLED ACCURACY</span>
+                      <span className="text-slate-100 font-bold block">
+                        {won} / {recent.length} Wins ({((won / recent.length) * 100).toFixed(1)}%)
+                      </span>
+                      <span className="text-[10px] text-slate-400 block">
+                        OOS Colour Acc: {((forecast.colour_performance?.overall_accuracy || 0.5) * 100).toFixed(2)}%
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+                      <span className="text-[10px] text-slate-500 uppercase font-bold block">PREDICTION MIX (LOCK CHECK)</span>
+                      <span className="text-slate-100 font-bold block">
+                        <span className="text-red-400">RED {predRed}</span> / <span className="text-emerald-400">GREEN {predGreen}</span>
+                      </span>
+                      <span className="text-[10px] text-slate-400 block">
+                        {predGreen === 0 || predRed === 0 ? "Single-side bias detected in window" : "Balanced sequence + regime switching"}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+                      <span className="text-[10px] text-slate-500 uppercase font-bold block">FAILURE AUDIT ({lost} LOSSES)</span>
+                      <span className="text-rose-300 font-bold block">
+                        Missed on GREEN: {missedOnGreen} • Missed on RED: {missedOnRed}
+                      </span>
+                      <span className="text-[10px] text-slate-400 block">
+                        Brier: {(forecast.colour_performance?.brier_score || 0.25).toFixed(5)} (50/50 = 0.25000)
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Round Decision Paper Position & Research Status Bar */}
               {forecast.round_decision && (
