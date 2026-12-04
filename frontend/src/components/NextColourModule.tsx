@@ -657,8 +657,18 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                 const predGreen = recent.length - predRed;
                 const missedOnGreen = recent.filter((s) => s.outcome !== "WON" && s.actual_color.includes("GREEN")).length;
                 const missedOnRed = lost - missedOnGreen;
+                const block9 = recent.slice(0, 9);
+                const b9Won = block9.filter((s) => s.outcome === "WON").length;
+                const b9Lost = block9.length - b9Won;
+                const b9Status =
+                  b9Won >= 6
+                    ? "TARGET HIT (STOP-WIN)"
+                    : b9Lost >= 4
+                    ? "BLOCK BUSTED (4+ LOSSES — STOP-LOSS)"
+                    : `NEED ${6 - b9Won} MORE IN ${9 - block9.length} LEFT`;
+                const curEdge = Math.abs((redIndicator?.probability || 0.5) - 0.5);
                 return (
-                  <div className="pt-4 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono">
+                  <div className="pt-4 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs font-mono">
                     <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
                       <span className="text-[10px] text-slate-500 uppercase font-bold block">RECENT SETTLED ACCURACY</span>
                       <span className="text-slate-100 font-bold block">
@@ -684,6 +694,15 @@ export const NextColourModule: React.FC<NextColourModuleProps> = ({
                       </span>
                       <span className="text-[10px] text-slate-400 block">
                         Brier: {(forecast.colour_performance?.brier_score || 0.25).toFixed(5)} (50/50 = 0.25000)
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+                      <span className="text-[10px] text-slate-500 uppercase font-bold block">9-BET TACTICAL BLOCK (6/9)</span>
+                      <span className={`font-bold block ${b9Won >= 6 ? "text-emerald-400" : b9Lost >= 4 ? "text-rose-400" : "text-amber-300"}`}>
+                        {b9Won}W - {b9Lost}L ({block9.length}/9) • {b9Status}
+                      </span>
+                      <span className="text-[10px] text-slate-400 block">
+                        Rule: {curEdge >= 0.015 ? "ENTER (1u Flat)" : "SKIP (<51.5% Edge)"} • No Martingale
                       </span>
                     </div>
                   </div>
