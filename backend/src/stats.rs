@@ -1973,6 +1973,79 @@ fn eval_base_colour_model_prob(history: &[char], code: &str) -> f64 {
             }
             rw / tw
         }
+        "D_094" => {
+            let mut rw = 5.0f64;
+            let mut tw = 10.0f64;
+            let mut wt = 1.0f64;
+            for &c in history.iter().rev() {
+                tw += wt;
+                if c == 'R' {
+                    rw += wt;
+                }
+                wt *= 0.94;
+                if wt < 1e-5 {
+                    break;
+                }
+            }
+            rw / tw
+        }
+        "E_120" => {
+            let sub = &history[n.saturating_sub(120)..];
+            let m = sub.len();
+            if m < 2 {
+                return 0.50;
+            }
+            let prev = sub[m - 1];
+            let (mut r, mut tot) = (0usize, 0usize);
+            for i in 0..(m - 1) {
+                if sub[i] == prev {
+                    tot += 1;
+                    if sub[i + 1] == 'R' {
+                        r += 1;
+                    }
+                }
+            }
+            (r as f64 + 5.0) / (tot as f64 + 10.0)
+        }
+        "F_180" => {
+            let sub = &history[n.saturating_sub(180)..];
+            let p1 = eval_base_colour_model_prob(sub, "E_120");
+            let m = sub.len();
+            if m < 3 {
+                return p1;
+            }
+            let s2 = &sub[(m - 2)..];
+            let (mut r2, mut t2) = (0usize, 0usize);
+            for i in 0..(m - 2) {
+                if &sub[i..(i + 2)] == s2 {
+                    t2 += 1;
+                    if sub[i + 2] == 'R' {
+                        r2 += 1;
+                    }
+                }
+            }
+            (r2 as f64 + 6.0 * p1) / (t2 as f64 + 6.0)
+        }
+        "G_180" => {
+            let sub = &history[n.saturating_sub(180)..];
+            let m = sub.len();
+            if m < 2 {
+                return 0.50;
+            }
+            let cur_c = sub[m - 1];
+            let cur_len = sub.iter().rev().take_while(|&&c| c == cur_c).count();
+            let (mut run, mut cr, mut ct) = (0usize, 0usize, 0usize);
+            for i in 0..(m - 1) {
+                run = if i == 0 || sub[i] != sub[i - 1] { 1 } else { run + 1 };
+                if sub[i] == cur_c && run == cur_len {
+                    ct += 1;
+                    if sub[i + 1] == 'R' {
+                        cr += 1;
+                    }
+                }
+            }
+            (cr as f64 + 5.0) / (ct as f64 + 10.0)
+        }
         "D" => {
             // EWMA (lambda = 0.95) with Beta(5, 5) regularization
             let mut rw = 5.0f64;
@@ -2103,10 +2176,10 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
     let mut adaptive_actual_hit_sum = 0.0f64;
     let mut adaptive_diffs = Vec::new();
 
-    // Online MWU / Hedge weights over [C200, D_098, E (Markov-1), F (Markov-2/3), G (Streak)]
-    // Balances 2 regime estimators with 3 sequence/streak estimators so it is never locked to one colour.
-    let mwu_codes = ["C200", "D_098", "E", "F", "G"];
-    let mut mwu_w = [1.0f64 / 5.0; 5];
+    // 1-Hour Windowed Fixed-Share MWU over [C50, C100, D_094, E_120, F_180, G_180]
+    // Prevents stale 2-hour-old regimes from locking out GREEN switches in the active 1h window.
+    let mwu_codes = ["C50", "C100", "D_094", "E_120", "F_180", "G_180"];
+    let mut mwu_w = [1.0f64 / 6.0; 6];
 
     let oos_count = n.saturating_sub(warmup);
     if n > warmup {
@@ -2147,9 +2220,9 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
                 .zip(mwu_preds.iter())
                 .map(|(w, p)| w * p)
                 .sum::<f64>();
-            step_probs[9] = 0.80 * 0.50 + 0.20 * raw_h;
+            step_probs[9] = 0.75 * 0.50 + 0.25 * raw_h;
 
-            // Update MWU weights strictly AFTER computing step_probs[9]
+            // Update Fixed-Share MWU weights (share=0.03) strictly AFTER computing step_probs[9]
             let mut mwu_sum = 0.0f64;
             for (j, &pj) in mwu_preds.iter().enumerate() {
                 let p_act = if actual_r { pj } else { 1.0 - pj };
@@ -2159,7 +2232,7 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
             }
             if mwu_sum > 1e-12 {
                 for w in mwu_w.iter_mut() {
-                    *w /= mwu_sum;
+                    *w = 0.97 * (*w / mwu_sum) + (0.03 / 6.0);
                 }
             }
 
@@ -2207,7 +2280,7 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
         .zip(final_mwu_preds.iter())
         .map(|(w, p)| w * p)
         .sum::<f64>();
-    cur_probs[9] = 0.80 * 0.50 + 0.20 * final_raw_h;
+    cur_probs[9] = 0.75 * 0.50 + 0.25 * final_raw_h;
 
     // Select champion among 1..=9 strictly by lowest walk-forward OOS Brier (or EWMA D when oos_count < 5)
     let selected_idx = if oos_count >= 5 {

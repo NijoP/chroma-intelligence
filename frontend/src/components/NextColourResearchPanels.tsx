@@ -617,12 +617,44 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
           <span className="text-xs text-slate-400">Latest {snapshots.length} Frozen Forecasts</span>
         </div>
 
+        {snapshots.length > 0 && (() => {
+          const settled = snapshots.filter((s) => s.evaluated_outcome === "CORRECT" || s.evaluated_outcome === "INCORRECT");
+          const wins = settled.filter((s) => s.evaluated_outcome === "CORRECT").length;
+          const predRed = snapshots.filter((s) => s.leading_color === "RED").length;
+          const predGreen = snapshots.length - predRed;
+          const actionable = settled.filter((s) => s.leading_prob >= 0.515);
+          const actWins = actionable.filter((s) => s.evaluated_outcome === "CORRECT").length;
+          return (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
+              <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 flex items-center justify-between">
+                <span className="text-slate-400">1H LEDGER WIN RATE</span>
+                <span className="text-slate-100 font-bold">
+                  {wins}/{settled.length} ({settled.length > 0 ? ((wins / settled.length) * 100).toFixed(1) : "0.0"}%)
+                </span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 flex items-center justify-between">
+                <span className="text-slate-400">1H KG PICK MIX</span>
+                <span className="font-bold">
+                  <span className="text-red-400">R {predRed}</span> / <span className="text-emerald-400">G {predGreen}</span>
+                </span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 flex items-center justify-between">
+                <span className="text-slate-400">KG BETS (&ge;51.5%)</span>
+                <span className="text-cyan-300 font-bold">
+                  {actionable.length > 0 ? `${actWins}/${actionable.length} (${((actWins / actionable.length) * 100).toFixed(1)}%)` : "0 (HOLD)"}
+                </span>
+              </div>
+            </div>
+          );
+        })()}
+
         <div className="overflow-x-auto max-h-64 overflow-y-auto">
           <table className="w-full text-left text-[11px] border-collapse">
             <thead>
               <tr className="border-b border-slate-800 text-slate-500 uppercase">
                 <th className="py-2 px-2">Round</th>
                 <th className="py-2 px-2">Colour Pick</th>
+                <th className="py-2 px-2">KG Signal</th>
                 <th className="py-2 px-2">Digit Pick</th>
                 <th className="py-2 px-2">Streak / Pattern</th>
                 <th className="py-2 px-2">Actual</th>
@@ -640,6 +672,21 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                       {s.leading_color}
                     </span>{" "}
                     ({(s.leading_prob * 100).toFixed(1)}%)
+                  </td>
+                  <td className="py-1.5 px-2">
+                    {s.leading_prob >= 0.515 ? (
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                        s.leading_color === "RED"
+                          ? "bg-red-500/15 text-red-300 border-red-500/30"
+                          : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                      }`}>
+                        BET {s.leading_color}
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-amber-300 border border-slate-700">
+                        HOLD
+                      </span>
+                    )}
                   </td>
                   <td className="py-1.5 px-2">
                     {s.predicted_digit !== null && s.predicted_digit !== undefined
@@ -665,7 +712,7 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
               ))}
               {snapshots.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="py-6 text-center text-slate-500">
+                  <td colSpan={9} className="py-6 text-center text-slate-500">
                     No frozen prediction snapshots recorded yet.
                   </td>
                 </tr>
