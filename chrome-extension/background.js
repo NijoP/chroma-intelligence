@@ -203,9 +203,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     if (eventName === "BRIDGE_VISIBILITY") {
       bridgeState.tabVisibility = p.visibility || "unknown";
+      bridgeState.tabHasFocus = p.raw_data && typeof p.raw_data.has_focus === "boolean" ? p.raw_data.has_focus : true;
       saveState();
-      sendResponse({ ok: true, ack: "VISIBILITY_RECORDED" });
-      return;
+      // Also forward visibility/focus transition to Rust backend so SQLite & dashboard track BACKGROUND/PAUSED accurately
     }
 
     // Deduplicate identical settled/probe events locally (preserving countdown ticks)
@@ -253,6 +253,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         source_ts: p.client_ts || receivedTs,
         received_ts: receivedTs,
         tab_visibility: bridgeState.tabVisibility,
+        has_focus: typeof bridgeState.tabHasFocus === "boolean" ? bridgeState.tabHasFocus : true,
         bridge: "chrome-mv3-extension-v1.1",
       },
       client_ts: p.client_ts || receivedTs,

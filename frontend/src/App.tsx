@@ -19,6 +19,7 @@ import { ModuleTab } from "./types";
 const AuthoritativeSyncBar: React.FC = () => {
   const { verifiedObservationCount, lastDataSyncTs, stateVersion, dataSnapshotVersion } = useChromaData();
   const {
+    roundState,
     synchronizedCountdown,
     currentPhase,
     currentRoundId,
@@ -46,6 +47,19 @@ const AuthoritativeSyncBar: React.FC = () => {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span>
             FEED: <strong className={statusColor}>{liveFeedStatus}</strong>
+            {roundState?.bridge_activity_state && (
+              <span className={`ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                roundState.bridge_activity_state === "ACTIVE"
+                  ? "bg-emerald-950/60 text-emerald-300 border-emerald-800"
+                  : roundState.bridge_activity_state === "BACKGROUND"
+                  ? "bg-cyan-950/60 text-cyan-300 border-cyan-800"
+                  : roundState.bridge_activity_state === "PAUSED" || roundState.bridge_activity_state === "STALE"
+                  ? "bg-amber-950/60 text-amber-300 border-amber-800"
+                  : "bg-rose-950/60 text-rose-300 border-rose-800"
+              }`}>
+                {roundState.bridge_activity_state}
+              </span>
+            )}
             {observationAgeSecs !== null && (
               <span className="text-slate-500"> ({observationAgeSecs}s ago)</span>
             )}

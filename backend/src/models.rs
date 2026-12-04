@@ -1271,6 +1271,12 @@ pub struct GameRoundState {
     pub sequence_number: i64,
     pub synchronization_health: String,   // "SYNCHRONIZED", "TARGET_MISMATCH", "COUNTDOWN_DESYNC", "WAITING_FOR_SOURCE"
     pub sync_error_details: Option<String>,
+    #[serde(default)]
+    pub tab_visibility: String, // "visible" | "hidden" | "unknown"
+    #[serde(default)]
+    pub tab_has_focus: bool,
+    #[serde(default)]
+    pub bridge_activity_state: String, // "ACTIVE" | "BACKGROUND" | "PAUSED" | "STALE" | "DISCONNECTED"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

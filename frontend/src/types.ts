@@ -944,6 +944,9 @@ export interface GameRoundState {
   sequence_number: number;
   synchronization_health: string;
   sync_error_details: string | null;
+  tab_visibility?: string;
+  tab_has_focus?: boolean;
+  bridge_activity_state?: string;
 }
 
 export interface MultiObserverComparison {

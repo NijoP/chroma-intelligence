@@ -444,6 +444,22 @@
           ws.addEventListener("message", function (ev) {
             handleWsMessageData(ev.data, wsUrl);
           });
+          ws.addEventListener("close", function (ev) {
+            if (wsUrl.includes("prospernest") || wsUrl.includes("colorpred")) {
+              postToRelay("BRIDGE_WS_CLOSED", {
+                round_id: "WS_CLOSED",
+                raw_data: { endpoint: redactUrl(wsUrl), code: ev.code, wasClean: ev.wasClean },
+              });
+            }
+          });
+          ws.addEventListener("error", function () {
+            if (wsUrl.includes("prospernest") || wsUrl.includes("colorpred")) {
+              postToRelay("BRIDGE_WS_CLOSED", {
+                round_id: "WS_ERROR",
+                raw_data: { endpoint: redactUrl(wsUrl), error: true },
+              });
+            }
+          });
         }
       } catch (_) {}
       return ws;
@@ -543,14 +559,22 @@
       },
     });
 
-    // Track tab visibility honestly without fabricating observations
-    document.addEventListener("visibilitychange", () => {
+    // Track tab visibility AND Windows app focus/blur honestly without fabricating observations
+    const emitVisibility = (trigger) => {
       postToRelay("BRIDGE_VISIBILITY", {
         round_id: "VISIBILITY",
         visibility: document.visibilityState,
-        raw_data: { visibility: document.visibilityState, is_iframe: isIframe },
+        raw_data: {
+          visibility: document.visibilityState,
+          has_focus: typeof document.hasFocus === "function" ? document.hasFocus() : true,
+          trigger,
+          is_iframe: isIframe,
+        },
       });
-    });
+    };
+    document.addEventListener("visibilitychange", () => emitVisibility("visibilitychange"));
+    window.addEventListener("blur", () => emitVisibility("window_blur"));
+    window.addEventListener("focus", () => emitVisibility("window_focus"));
 
     // Event-driven MutationObserver inside the JILI game iframe (debounced, zero high-freq polling)
     if (isIframe && typeof MutationObserver !== "undefined") {

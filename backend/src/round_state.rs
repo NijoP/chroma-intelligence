@@ -165,6 +165,9 @@ impl RoundStateService {
             sequence_number: 1,
             synchronization_health: "AWAITING_FEED".to_string(),
             sync_error_details: None,
+            tab_visibility: "unknown".to_string(),
+            tab_has_focus: true,
+            bridge_activity_state: "DISCONNECTED".to_string(),
         };
 
         RoundStateService {
@@ -175,8 +178,35 @@ impl RoundStateService {
 
     pub fn get_state(&self) -> GameRoundState {
         let mut state = self.state.lock().unwrap();
-        state.server_ts = chrono::Utc::now().timestamp_millis();
+        let now = chrono::Utc::now().timestamp_millis();
+        state.server_ts = now;
+        state.bridge_activity_state = Self::compute_bridge_activity_state(&state, now);
         state.clone()
+    }
+
+    fn compute_bridge_activity_state(state: &GameRoundState, now: i64) -> String {
+        let age_ms = (now - state.observation_timestamp).max(0);
+        if state.source_connection_status == "NO_LIVE_DATA" && age_ms > 90_000 {
+            return "DISCONNECTED".to_string();
+        }
+        let is_bg = state.tab_visibility == "hidden" || !state.tab_has_focus;
+        if is_bg && age_ms > 45_000 && age_ms <= 90_000 {
+            return "PAUSED".to_string();
+        }
+        if age_ms > 90_000 {
+            return "DISCONNECTED".to_string();
+        }
+        if age_ms > 60_000 {
+            return "STALE".to_string();
+        }
+        if is_bg {
+            return "BACKGROUND".to_string();
+        }
+        if state.source_connection_status == "OBSERVED_LIVE" {
+            "ACTIVE".to_string()
+        } else {
+            "DISCONNECTED".to_string()
+        }
     }
 
     pub fn get_comparison(&self) -> Option<MultiObserverComparison> {
@@ -724,25 +754,53 @@ impl RoundStateService {
                     });
                 }
             }
-            "BRIDGE_ATTACHED" | "BRIDGE_PROBE" | "BRIDGE_HEARTBEAT" => {
+            "BRIDGE_ATTACHED" | "BRIDGE_PROBE" | "BRIDGE_HEARTBEAT" | "BRIDGE_VISIBILITY" | "BRIDGE_WS_CLOSED" => {
                 if is_live_bridge && is_domain_verified {
-                    if event.event_name == "BRIDGE_HEARTBEAT" {
+                    if let Some(raw_str) = event.raw_payload_json.as_deref() {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw_str) {
+                            if let Some(vis) = v.get("tab_visibility").and_then(|x| x.as_str()).or_else(|| v.get("visibility").and_then(|x| x.as_str())) {
+                                state.tab_visibility = vis.to_string();
+                            }
+                            if let Some(hf) = v.get("has_focus").and_then(|x| x.as_bool()) {
+                                state.tab_has_focus = hf;
+                            }
+                        }
+                    }
+                    if event.event_name == "BRIDGE_WS_CLOSED" {
+                        state.bridge_activity_state = "DISCONNECTED".to_string();
+                        state.synchronization_health = "WS_RECONNECTING".to_string();
+                        state.sync_error_details = Some("Game WebSocket closed/errored; awaiting automatic reconnect.".to_string());
+                    } else if event.event_name == "BRIDGE_HEARTBEAT" || event.event_name == "BRIDGE_VISIBILITY" {
                         if state.source_connection_status != "OBSERVED_LIVE" {
                             state.source_connection_status = "OBSERVED_LIVE".to_string();
                         }
                         state.live_feed_status = "CONNECTED_FRESH".to_string();
                         state.data_freshness = "FRESH".to_string();
                         state.synchronization_health = "SYNCHRONIZED".to_string();
+                        state.sync_error_details = None;
                     } else if state.source_connection_status != "OBSERVED_LIVE" {
                         state.source_connection_status = "SYNCING".to_string();
                         state.live_feed_status = "CONNECTED_IDLE".to_string();
                         state.synchronization_health = "BRIDGE_ATTACHED".to_string();
+                        state.sync_error_details = None;
                     }
-                    state.sync_error_details = None;
+                    state.bridge_activity_state = Self::compute_bridge_activity_state(&state, now);
                 }
             }
             _ => {}
         }
+
+        if let Some(raw_str) = event.raw_payload_json.as_deref() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw_str) {
+                if let Some(vis) = v.get("tab_visibility").and_then(|x| x.as_str()).or_else(|| v.get("visibility").and_then(|x| x.as_str())) {
+                    state.tab_visibility = vis.to_string();
+                }
+                if let Some(hf) = v.get("has_focus").and_then(|x| x.as_bool()) {
+                    state.tab_has_focus = hf;
+                }
+            }
+        }
+        state.bridge_activity_state = Self::compute_bridge_activity_state(&state, now);
 
         // Broadcast authoritative state update
         let msg = WsMessage {
