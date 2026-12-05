@@ -2176,10 +2176,10 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
     let mut adaptive_actual_hit_sum = 0.0f64;
     let mut adaptive_diffs = Vec::new();
 
-    // 1-Hour Windowed Fixed-Share MWU over [C50, C100, D_094, E_120, F_180, G_180]
-    // Prevents stale 2-hour-old regimes from locking out GREEN switches in the active 1h window.
-    let mwu_codes = ["C50", "C100", "D_094", "E_120", "F_180", "G_180"];
-    let mut mwu_w = [1.0f64 / 6.0; 6];
+    // 1-Hour Windowed + Global Sequence Fixed-Share MWU over [C50, C100, D_094, E_120, F_180, G_180, E, F]
+    // Combines 1-hour regime adaptation with full-sample Markov-1/2/3 alternation structure (1,575+ rounds).
+    let mwu_codes = ["C50", "C100", "D_094", "E_120", "F_180", "G_180", "E", "F"];
+    let mut mwu_w = [1.0f64 / 8.0; 8];
 
     let oos_count = n.saturating_sub(warmup);
     if n > warmup {
@@ -2232,7 +2232,7 @@ fn compute_adaptive_colour_research_bundle(rounds: &[Round]) -> WalkForwardAdapt
             }
             if mwu_sum > 1e-12 {
                 for w in mwu_w.iter_mut() {
-                    *w = 0.97 * (*w / mwu_sum) + (0.03 / 6.0);
+                    *w = 0.97 * (*w / mwu_sum) + (0.03 / 8.0);
                 }
             }
 
