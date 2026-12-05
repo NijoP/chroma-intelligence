@@ -622,26 +622,34 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
           const wins = settled.filter((s) => s.evaluated_outcome === "CORRECT").length;
           const predRed = snapshots.filter((s) => s.leading_color === "RED").length;
           const predGreen = snapshots.length - predRed;
-          const actionable = settled.filter((s) => s.leading_prob >= 0.515);
-          const actWins = actionable.filter((s) => s.evaluated_outcome === "CORRECT").length;
+          const last9 = settled.slice(0, 9);
+          const l9Col = last9.filter((s) => s.evaluated_outcome === "CORRECT").length;
+          const l9Dig1 = last9.filter((s) => s.digit_outcome === "TOP1_HIT").length;
+          const l9Dig3 = last9.filter((s) => s.digit_outcome === "TOP1_HIT" || s.digit_outcome === "TOP3_HIT").length;
           return (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-[11px]">
               <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 flex items-center justify-between">
-                <span className="text-slate-400">1H LEDGER WIN RATE</span>
+                <span className="text-slate-400">LEDGER WIN RATE</span>
                 <span className="text-slate-100 font-bold">
                   {wins}/{settled.length} ({settled.length > 0 ? ((wins / settled.length) * 100).toFixed(1) : "0.0"}%)
                 </span>
               </div>
               <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 flex items-center justify-between">
-                <span className="text-slate-400">1H KG PICK MIX</span>
+                <span className="text-slate-400">PICK MIX</span>
                 <span className="font-bold">
                   <span className="text-red-400">R {predRed}</span> / <span className="text-emerald-400">G {predGreen}</span>
                 </span>
               </div>
               <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 flex items-center justify-between">
-                <span className="text-slate-400">KG BETS (&ge;51.5%)</span>
-                <span className="text-cyan-300 font-bold">
-                  {actionable.length > 0 ? `${actWins}/${actionable.length} (${((actWins / actionable.length) * 100).toFixed(1)}%)` : "0 (HOLD)"}
+                <span className="text-slate-400">LAST 9 COLOUR (6/9)</span>
+                <span className={`font-bold ${l9Col >= 6 ? "text-emerald-400" : "text-amber-300"}`}>
+                  {l9Col}/{last9.length}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 flex items-center justify-between">
+                <span className="text-slate-400">LAST 9 DIGIT (3/9)</span>
+                <span className={`font-bold ${l9Dig1 >= 3 ? "text-cyan-300" : "text-slate-300"}`}>
+                  {l9Dig1}/{last9.length} TOP1 • {l9Dig3}/{last9.length} TOP3
                 </span>
               </div>
             </div>
@@ -654,17 +662,28 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
               <tr className="border-b border-slate-800 text-slate-500 uppercase">
                 <th className="py-2 px-2">Round</th>
                 <th className="py-2 px-2">Colour Pick</th>
-                <th className="py-2 px-2">KG Signal</th>
+                <th className="py-2 px-2">Edge Gate</th>
                 <th className="py-2 px-2">Digit Pick</th>
                 <th className="py-2 px-2">Streak / Pattern</th>
                 <th className="py-2 px-2">Actual</th>
                 <th className="py-2 px-2">Colour Res</th>
                 <th className="py-2 px-2">Digit Res</th>
-                <th className="py-2 px-2">Combined</th>
+                <th className="py-2 px-2">Failure / Diagnosis</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-300">
-              {snapshots.slice(0, 20).map((s) => (
+              {snapshots.slice(0, 20).map((s) => {
+                const tagMatch = s.error_diagnosis?.match(/^\[([A-Z0-9_]+)\]/);
+                const diagTag = tagMatch
+                  ? tagMatch[1]
+                  : s.evaluated_outcome === "INCORRECT"
+                  ? Math.abs(s.leading_prob - 0.5) < 0.015
+                    ? "WEAK_SIGNAL"
+                    : "REGIME_MISS"
+                  : s.evaluated_outcome === "CORRECT"
+                  ? "CORRECT"
+                  : "FROZEN";
+                return (
                 <tr key={s.id}>
                   <td className="py-1.5 px-2">#{s.target_round_id.slice(-6)}</td>
                   <td className="py-1.5 px-2">
@@ -675,16 +694,12 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                   </td>
                   <td className="py-1.5 px-2">
                     {s.leading_prob >= 0.515 ? (
-                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                        s.leading_color === "RED"
-                          ? "bg-red-500/15 text-red-300 border-red-500/30"
-                          : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                      }`}>
-                        BET {s.leading_color}
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                        SIGNAL
                       </span>
                     ) : (
                       <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-amber-300 border border-slate-700">
-                        HOLD
+                        LOW CONF
                       </span>
                     )}
                   </td>
@@ -705,11 +720,14 @@ export const NextColourResearchPanels: React.FC<NextColourResearchPanelsProps> =
                   <td className={`py-1.5 px-2 ${s.digit_outcome === "TOP1_HIT" ? "text-cyan-300 font-bold" : s.digit_outcome === "TOP3_HIT" ? "text-amber-300" : "text-slate-400"}`}>
                     {s.digit_outcome || "-"}
                   </td>
-                  <td className="py-1.5 px-2 text-[10px]">
-                    {s.combined_outcome || (s.status === "PENDING" ? "FROZEN" : "-")}
+                  <td className="py-1.5 px-2 text-[10px] text-slate-400" title={s.error_diagnosis || ""}>
+                    <span className={s.evaluated_outcome === "INCORRECT" ? "text-rose-300" : s.evaluated_outcome === "CORRECT" ? "text-emerald-300" : "text-slate-400"}>
+                      {diagTag}
+                    </span>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {snapshots.length === 0 && (
                 <tr>
                   <td colSpan={9} className="py-6 text-center text-slate-500">

@@ -541,6 +541,19 @@ impl IntelligenceOrchestrator {
                     forecast.third_best_digit,
                 ];
 
+                // Populate digit prob_delta_from_prev BEFORE freezing the snapshot so persisted ledger rows capture exact deltas
+                if let Ok(recent_snaps) = db.get_prediction_snapshots(15) {
+                    if let Some(prev_settled) = recent_snaps.iter().find(|s| s.status == "SETTLED" && s.actual_digit.is_some()) {
+                        if let Ok(prev_d_probs) = serde_json::from_str::<Vec<crate::models::DigitProb>>(&prev_settled.digit_probabilities_json) {
+                            for dp in &mut forecast.digit_probabilities {
+                                if let Some(old_dp) = prev_d_probs.iter().find(|x| x.digit == dp.digit) {
+                                    dp.prob_delta_from_prev = dp.probability - old_dp.probability;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let snap = PredictionSnapshot {
                     id: snap_id,
                     target_round_id: target_round_id.clone(),

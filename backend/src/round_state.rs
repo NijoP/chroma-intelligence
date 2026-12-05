@@ -558,8 +558,21 @@ impl RoundStateService {
                             (None, None, None)
                         };
 
+                        let failure_class = if outcome_str == "CORRECT" {
+                            "CORRECT"
+                        } else if snap.evidence_window.unwrap_or(0) < 30 {
+                            "INSUFFICIENT_SAMPLE_SIZE"
+                        } else if (snap.leading_prob - 0.50).abs() < 0.015 {
+                            "WEAK_OR_NONEXISTENT_SIGNAL"
+                        } else if (snap.leading_prob - 0.50).abs() >= 0.03 {
+                            "OVERCONFIDENT_CALIBRATION_ERROR"
+                        } else {
+                            "REGIME_OR_MODEL_SELECTION_MISS"
+                        };
+
                         let diagnosis = format!(
-                            "Colour pick {} ({:.1}%) vs {} | Digit pick {} vs {} | C-Brier: {:.4}{}",
+                            "[{}] Colour pick {} ({:.1}%) vs {} | Digit pick {} vs {} | C-Brier: {:.4}{}",
+                            failure_class,
                             snap.leading_color,
                             snap.leading_prob * 100.0,
                             display,
