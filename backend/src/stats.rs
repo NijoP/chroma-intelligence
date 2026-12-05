@@ -1157,7 +1157,7 @@ pub fn compute_independent_colour_metrics(rounds: &[Round]) -> IndependentColour
         log_loss: ll_sum / m as f64,
         baseline_log_loss: 2.0f64.ln(),
         dm_p_value: paired_loss_dm_p_value(&diffs),
-        calibration_error: (cal_sum / m as f64).min(1.0),
+        calibration_error: (cal_sum / m as f64).abs().min(1.0),
     }
 }
 
@@ -1241,7 +1241,7 @@ pub fn compute_independent_digit_metrics(rounds: &[Round]) -> IndependentDigitMe
         brier_sum += bs;
         diffs.push(base_digit_brier - bs);
         ll_sum += -(p_d[true_d].max(1e-6)).ln();
-        cal_sum += (p_d[ranked_all[0]] - if ranked_all[0] == true_d { 1.0 } else { 0.0 }).abs();
+        cal_sum += p_d[ranked_all[0]] - if ranked_all[0] == true_d { 1.0 } else { 0.0 };
     }
 
     let roll_d = |k: usize| -> f64 {
@@ -1270,7 +1270,7 @@ pub fn compute_independent_digit_metrics(rounds: &[Round]) -> IndependentDigitMe
         digit_log_loss: ll_sum / m as f64,
         baseline_digit_log_loss: base_digit_ll,
         dm_p_value: paired_loss_dm_p_value(&diffs),
-        calibration_error: (cal_sum / m as f64).min(1.0),
+        calibration_error: (cal_sum / m as f64).abs().min(1.0),
     }
 }
 
@@ -1856,12 +1856,13 @@ fn streak_stats_in_slice(seq: &[char]) -> (String, usize, usize, usize) {
 
 fn compute_window_analyses(seq: &[char]) -> Vec<WindowColourAnalysis> {
     let n = seq.len();
-    let specs: [(&str, usize); 6] = [
+    let specs: [(&str, usize); 7] = [
         ("Last 5", 5),
         ("Last 10", 10),
         ("Last 20", 20),
         ("Last 50", 50),
         ("Last 100", 100),
+        ("Last 500", 500),
         ("All History", usize::MAX),
     ];
 

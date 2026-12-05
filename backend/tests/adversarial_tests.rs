@@ -1128,7 +1128,7 @@ async fn adv_14_adaptive_oos_selection_and_ten_round_regime_shift() {
     }
 
     let (_, init_fc) = send_http(addr, "GET", "/api/forecast/next", None).await;
-    assert_eq!(init_fc["adaptive_research"]["window_analyses"].as_array().unwrap().len(), 6);
+    assert_eq!(init_fc["adaptive_research"]["window_analyses"].as_array().unwrap().len(), 7);
     assert_eq!(init_fc["adaptive_research"]["model_families"].as_array().unwrap().len(), 10);
     // Selected model name MUST exactly match adaptive_research.selected_model_name
     assert_eq!(init_fc["selected_model_name"], init_fc["adaptive_research"]["selected_model_name"]);

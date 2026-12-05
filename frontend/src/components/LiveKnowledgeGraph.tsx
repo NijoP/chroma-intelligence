@@ -17,7 +17,7 @@ export const LiveKnowledgeGraph: React.FC<LiveKnowledgeGraphProps> = ({ forecast
   const expected180 = Math.round(oosAcc * 180);
   const gap180 = 120 - expected180;
 
-  const windows = (adaptive?.window_analyses || []).slice(0, 4);
+  const windows = (adaptive?.window_analyses || []).filter((w) => w.window_name !== "Last 5");
   const models = (adaptive?.model_families || []).slice(0, 6);
   const patternStr = forecast.pattern_intelligence?.current_trailing_pattern || "N/A";
 
@@ -73,7 +73,7 @@ export const LiveKnowledgeGraph: React.FC<LiveKnowledgeGraphProps> = ({ forecast
               className="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800/80 text-xs font-mono flex items-center justify-between"
             >
               <div>
-                <div className="text-slate-200 font-bold">{w.window_name}</div>
+                <div className="text-slate-200 font-bold">{w.window_name} (N={w.sample_size})</div>
                 <div className="text-[10px] text-slate-400">
                   Streak: {w.current_streak_color} ×{w.current_streak_len} • Cond R {(w.conditional_next_red_prob * 100).toFixed(1)}%
                 </div>
